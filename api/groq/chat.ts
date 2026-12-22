@@ -79,8 +79,8 @@ const matchesCommodity = (requested: string, actual: string): boolean => {
   const actualName = normalized(actual);
   return actualName === requestedName ||
     actualName.startsWith(`${requestedName}(`) ||
-    actualName.startsWith(`${requestedName} `) ||
-    actualName.startsWith(`${requestedName}-`);
+    actualName.startsWith(`${requestedName}-`) ||
+    actualName.startsWith(`${requestedName} -`);
 };
 
 const jsonResponse = (
@@ -391,8 +391,6 @@ export default async function handler(request: Request): Promise<Response> {
         intent.districts = [selectedLocation.district];
       }
     }
-    let dataContext = 'No official mandi records were requested for this conversation. Do not give specific current prices or imply that any price is current.';
-    let priceSummary = '';
     if (intent.intent === 'price_lookup') {
       if (!intent.commodity) {
         return jsonResponse({ reply: 'Which crop or commodity would you like the current mandi price for?' });
@@ -434,23 +432,27 @@ export default async function handler(request: Request): Promise<Response> {
       const location = intent.districts.length > 0
         ? `${intent.districts.join(' and ')}, ${intent.state}`
         : intent.state;
-      dataContext = marketRecords.length > 0
-        ? [
-          fallbackNotice || `Official Data.gov.in records for ${reportedCommodity} in ${location} are shown in the separate price list.`,
-          'The response already includes a server-generated official price list. Do not repeat or add price figures, tables, or market rows. Give at most 2-3 short negotiation tips. Do not call other districts nearby or local unless the data confirms that location.',
-        ].join('\n\n')
-        : `Data.gov.in returned no official price records for ${intent.commodity} in ${location}. Say there are no matching current records and do not invent prices.`;
-      if (marketRecords.length > 0) {
-        const formatPrice = (value: number | null): string => value === null
-          ? 'not reported'
-          : `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value)}`;
-        const priceRows = marketRecords.map((record) =>
-          `- ${record.commodity} | ${record.district}, ${record.state} | ${record.market} | ${record.arrivalDate} | min ${formatPrice(record.minPrice)}, modal ${formatPrice(record.modalPrice)}, max ${formatPrice(record.maxPrice)} per quintal`
-        ).join('\n');
-        priceSummary = `${fallbackNotice ? `${fallbackNotice}\n\n` : ''}Official Data.gov.in prices (₹ per quintal):\n${priceRows}`;
+      if (marketRecords.length === 0) {
+        return jsonResponse({
+          reply: `No current official ${intent.commodity} price records were found for ${location}, and no verified same-state benchmark was available. Try another district or crop; I won't invent a price.`,
+        });
       }
+
+      const formatPrice = (value: number | null): string => value === null
+        ? 'not reported'
+        : `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value)}`;
+      const priceRows = marketRecords.map((record) =>
+        `- ${record.commodity} | ${record.district}, ${record.state} | ${record.market} | ${record.arrivalDate} | min ${formatPrice(record.minPrice)}, modal ${formatPrice(record.modalPrice)}, max ${formatPrice(record.maxPrice)} per quintal`
+      ).join('\n');
+      const negotiationNote = reportedCommodity === 'Paddy(Common)'
+        ? 'Negotiation note: These are paddy prices, not milled-rice prices. Use them only as a separate same-state reference; check rice grade, milling yield, and transport before negotiating a rice sale.'
+        : 'Negotiation note: Compare offers with the modal price for the same commodity and grade. Account for quality, quantity, fees, transport, and arrival date; mandi prices are references, not guaranteed offers.';
+      return jsonResponse({
+        reply: `${fallbackNotice ? `${fallbackNotice}\n\n` : ''}Official Data.gov.in prices (₹ per quintal):\n${priceRows}\n\n${negotiationNote}`,
+      });
     }
 
+    const dataContext = 'No official mandi records were requested for this conversation. Do not give specific current prices or imply that any price is current.';
     const response = await requestGroq(groqApiKey, {
       model: 'openai/gpt-oss-20b',
       messages: [
@@ -485,9 +487,7 @@ export default async function handler(request: Request): Promise<Response> {
       return jsonResponse({ error: 'The chat service returned an empty response' }, 502);
     }
     return jsonResponse({
-      reply: priceSummary
-        ? `${priceSummary}\n\nNegotiation notes:\n${toPlainText(reply)}`
-        : toPlainText(reply),
+      reply: toPlainText(reply),
     });
   } catch (error) {
     console.error('Groq chat request failed:', error);

@@ -117,8 +117,8 @@ test('chat API fetches official prices for natural-language mandi questions', as
     const result = await response.json();
     assert.match(result.reply, /Official Data.gov.in prices/);
     assert.match(result.reply, /modal ₹2,200, max/);
-    assert.match(result.reply, /The latest Salem price is ₹2,200 per quintal\./);
-    assert.equal(calls.length, 3);
+    assert.match(result.reply, /Negotiation note/);
+    assert.equal(calls.length, 2);
     assert.equal(calls[0].authorization, 'Bearer test-key');
     assert.equal(calls[1].url.includes('api.data.gov.in'), true);
     const dataUrl = new URL(calls[1].url);
@@ -126,11 +126,8 @@ test('chat API fetches official prices for natural-language mandi questions', as
     assert.equal(dataUrl.searchParams.get('filters[commodity]'), 'Onion');
     assert.equal(dataUrl.searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(dataUrl.searchParams.get('filters[district]'), 'Salem');
-    assert.equal(calls[2].authorization, 'Bearer test-key');
-    const answerMessages = calls[2].body?.messages as Array<{ content: string }>;
-    assert.match(answerMessages[0].content, /server-generated official price list/i);
-    assert.doesNotMatch(answerMessages[0].content, /Salem RM/);
-    assert.doesNotMatch(JSON.stringify(answerMessages), /data-test-key/);
+    assert.match(result.reply, /Salem RM/);
+    assert.doesNotMatch(result.reply, /data-test-key/);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousKey === undefined) delete process.env.GROQ_API_KEY;
@@ -436,7 +433,7 @@ test('chat API uses the selected state and district when the price question omit
 
     dataQuery = new URL(url);
     return Response.json({
-      total: 1,
+      total: 2,
       records: [{
         state: 'Tamil Nadu',
         district: 'Coimbatore',
@@ -448,6 +445,17 @@ test('chat API uses the selected state and district when the price question omit
         min_price: '1800',
         modal_price: '2000',
         max_price: '2200',
+      }, {
+        state: 'Tamil Nadu',
+        district: 'Coimbatore',
+        market: 'Coimbatore RM',
+        commodity: 'Onion Green',
+        variety: 'Green',
+        grade: 'FAQ',
+        arrival_date: '22/12/2026',
+        min_price: '12000',
+        modal_price: '12500',
+        max_price: '13000',
       }],
     });
   };
@@ -458,7 +466,9 @@ test('chat API uses the selected state and district when the price question omit
       location: { state: 'Tamil Nadu', district: 'Coimbatore' },
     }));
     assert.equal(response.status, 200);
-    assert.match((await response.json()).reply, /Coimbatore RM/);
+    const result = await response.json();
+    assert.match(result.reply, /Coimbatore RM/);
+    assert.doesNotMatch(result.reply, /Onion Green/);
     assert.match(extractionPrompt, /Coimbatore, Tamil Nadu/);
     assert.equal(dataQuery?.searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(dataQuery?.searchParams.get('filters[district]'), 'Coimbatore');
