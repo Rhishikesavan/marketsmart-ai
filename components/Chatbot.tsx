@@ -1,4 +1,6 @@
-import React, { FormEvent, useRef, useState } from 'react';
+import React, { FormEvent, useEffect, useRef, useState } from 'react';
+import { INDIAN_STATES_AND_UTS } from '../constants';
+import { fetchMandiPrices } from '../services/mandiService';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -10,7 +12,46 @@ const Chatbot: React.FC = () => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedState, setSelectedState] = useState('');
+  const [selectedDistrict, setSelectedDistrict] = useState('');
+  const [availableDistricts, setAvailableDistricts] = useState<string[]>([]);
+  const [loadingDistricts, setLoadingDistricts] = useState(false);
+  const [districtError, setDistrictError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!selectedState) {
+      setAvailableDistricts([]);
+      setLoadingDistricts(false);
+      setDistrictError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setAvailableDistricts([]);
+    setLoadingDistricts(true);
+    setDistrictError(null);
+    fetchMandiPrices(undefined, { state: selectedState }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const districts = [...new Set(result.records.map((record) => record.district).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b));
+        setAvailableDistricts(districts);
+        setDistrictError(result.error || (districts.length === 0
+          ? `No districts with current mandi records were found for ${selectedState}.`
+          : null));
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Unknown Data.gov.in error';
+        setDistrictError(`Could not load district options. ${message}`);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingDistricts(false);
+      });
+
+    return () => controller.abort();
+  }, [selectedState]);
 
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -29,7 +70,15 @@ const Chatbot: React.FC = () => {
       const response = await fetch('/api/groq/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: nextMessages.slice(-20) }),
+        body: JSON.stringify({
+          messages: nextMessages.slice(-20),
+          ...(selectedState ? {
+            location: {
+              state: selectedState,
+              ...(selectedDistrict ? { district: selectedDistrict } : {}),
+            },
+          } : {}),
+        }),
         signal: controller.signal,
       });
       const result = await response.json() as { reply?: unknown; error?: unknown };
@@ -54,14 +103,51 @@ const Chatbot: React.FC = () => {
       <header className="mb-6 border-b border-white/10 pb-5">
         <h2 className="text-2xl font-black text-white sm:text-3xl">Discuss mandi prices</h2>
         <p className="mt-2 text-sm text-slate-400">
-          Ask naturally about a crop and location. I’ll check current official mandi records when you ask for prices.
+          Select an optional location or ask naturally about any crop and place. I’ll check current official mandi records for price questions.
         </p>
       </header>
+
+      <div className="mb-6 grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-4 sm:grid-cols-2">
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          State / UT
+          <select
+            value={selectedState}
+            onChange={(event) => {
+              setSelectedState(event.target.value);
+              setSelectedDistrict('');
+              setDistrictError(null);
+            }}
+            disabled={loading}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white"
+          >
+            <option value="">Choose a state / UT (optional)</option>
+            {INDIAN_STATES_AND_UTS.map((state) => <option key={state} value={state}>{state}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          District
+          <select
+            value={selectedDistrict}
+            onChange={(event) => setSelectedDistrict(event.target.value)}
+            disabled={!selectedState || loadingDistricts || loading}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white disabled:opacity-50"
+          >
+            <option value="">{loadingDistricts ? 'Loading official districts…' : 'All districts'}</option>
+            {availableDistricts.map((district) => <option key={district} value={district}>{district}</option>)}
+          </select>
+        </label>
+        {selectedState && (
+          <p className="text-xs text-slate-400 sm:col-span-2">
+            Default chat location: {selectedDistrict ? `${selectedDistrict}, ` : ''}{selectedState}. A location in your question takes priority.
+          </p>
+        )}
+        {districtError && <p role="status" className="text-xs text-amber-300 sm:col-span-2">{districtError}</p>}
+      </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto" aria-live="polite">
         {messages.length === 0 && (
           <p className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-slate-300">
-            Try “What is the onion price in Tamil Nadu?” or “Compare tomato prices in Salem and Madurai, Tamil Nadu.”
+            Try “What is the onion price?” after selecting a location, or ask “What are tomato prices in Salem and Madurai, Tamil Nadu?”
           </p>
         )}
         {messages.map((message, index) => (

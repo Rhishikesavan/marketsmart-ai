@@ -14,6 +14,11 @@ interface ChatIntent {
   districts: string[];
 }
 
+interface ChatLocation {
+  state: string;
+  district?: string;
+}
+
 interface ChatMarketRecord {
   state: string;
   district: string;
@@ -136,6 +141,25 @@ const parseMessages = (value: unknown): ChatMessage[] | null => {
   return messages;
 };
 
+const parseChatLocation = (value: unknown): ChatLocation | null => {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== 'object' ||
+    !('state' in value) ||
+    typeof value.state !== 'string' ||
+    !value.state.trim() ||
+    value.state.length > 120 ||
+    ('district' in value && typeof value.district !== 'string') ||
+    ('district' in value && typeof value.district === 'string' && value.district.length > 120)
+  ) return null;
+  return {
+    state: value.state.trim(),
+    ...('district' in value && typeof value.district === 'string' && value.district.trim()
+      ? { district: value.district.trim() }
+      : {}),
+  };
+};
+
 const parseChatIntent = (value: unknown): ChatIntent | null => {
   if (typeof value !== 'string') return null;
   try {
@@ -179,7 +203,11 @@ const requestGroq = async (apiKey: string, payload: Record<string, unknown>): Pr
     signal: AbortSignal.timeout(30_000),
   });
 
-const extractIntent = async (messages: ChatMessage[], apiKey: string): Promise<ChatIntent> => {
+const extractIntent = async (
+  messages: ChatMessage[],
+  apiKey: string,
+  location: ChatLocation | null
+): Promise<ChatIntent> => {
   const response = await requestGroq(apiKey, {
     model: 'openai/gpt-oss-20b',
     messages: [
@@ -192,6 +220,9 @@ const extractIntent = async (messages: ChatMessage[], apiKey: string): Promise<C
           'Return districts as separate names, never combine them. Use an empty array when none are specified.',
           'Use official state spellings such as "Tamil Nadu". Use empty strings for missing fields. Do not invent a location or commodity.',
           'If the latest message answers a clarification for an ongoing price lookup, continue that lookup using the earlier user messages for context.',
+          location
+            ? `The selected default location is ${location.district ? `${location.district}, ` : ''}${location.state}. Use it when the price question omits a location, but prefer any different location explicitly stated in the user's question.`
+            : '',
         ].join(' '),
       },
       ...messages,
@@ -337,13 +368,29 @@ export default async function handler(request: Request): Promise<Response> {
     if (!messages) {
       return jsonResponse({ error: 'Provide up to 20 valid chat messages, ending with a user message' }, 400);
     }
+    const locationValue = 'location' in body ? body.location : undefined;
+    const selectedLocation = parseChatLocation(locationValue);
+    if (locationValue !== undefined && locationValue !== null && !selectedLocation) {
+      return jsonResponse({ error: 'Selected chat location must include a valid state and optional district' }, 400);
+    }
 
     const groqApiKey = process.env.GROQ_API_KEY;
     if (!groqApiKey) {
       return jsonResponse({ error: 'Groq API key is not configured on the server' }, 503);
     }
 
-    const intent = await extractIntent(messages, groqApiKey);
+    const intent = await extractIntent(messages, groqApiKey, selectedLocation);
+    if (intent.intent === 'price_lookup') {
+      const extractedState = intent.state;
+      if (!intent.state && selectedLocation) intent.state = selectedLocation.state;
+      if (
+        intent.districts.length === 0 &&
+        selectedLocation?.district &&
+        (!extractedState || normalized(extractedState) === normalized(selectedLocation.state))
+      ) {
+        intent.districts = [selectedLocation.district];
+      }
+    }
     let dataContext = 'No official mandi records were requested for this conversation. Do not give specific current prices or imply that any price is current.';
     let priceSummary = '';
     if (intent.intent === 'price_lookup') {

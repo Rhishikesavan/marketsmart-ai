@@ -400,6 +400,144 @@ test('chat API asks for a state rather than fetching an unbounded price query', 
   }
 });
 
+test('chat API uses the selected state and district when the price question omits a location', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  let dataQuery: URL | null = null;
+  let extractionPrompt = '';
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        extractionPrompt = (body.messages as Array<{ content: string }>)[0].content;
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'price_lookup',
+                    commodity: 'Onion',
+                    state: '',
+                    districts: [],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'Use the selected mandi as your local benchmark.' } }] });
+    }
+
+    dataQuery = new URL(url);
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Tamil Nadu',
+        district: 'Coimbatore',
+        market: 'Coimbatore RM',
+        commodity: 'Onion',
+        variety: 'Local',
+        grade: 'FAQ',
+        arrival_date: '22/12/2026',
+        min_price: '1800',
+        modal_price: '2000',
+        max_price: '2200',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the onion price?' }],
+      location: { state: 'Tamil Nadu', district: 'Coimbatore' },
+    }));
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).reply, /Coimbatore RM/);
+    assert.match(extractionPrompt, /Coimbatore, Tamil Nadu/);
+    assert.equal(dataQuery?.searchParams.get('filters[state]'), 'Tamil Nadu');
+    assert.equal(dataQuery?.searchParams.get('filters[district]'), 'Coimbatore');
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API lets an explicitly mentioned state override the selected location', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  let dataQuery: URL | null = null;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'price_lookup',
+                    commodity: 'Onion',
+                    state: 'Maharashtra',
+                    districts: [],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'Use the requested state for comparison.' } }] });
+    }
+
+    dataQuery = new URL(url);
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Maharashtra',
+        district: 'Thane',
+        market: 'APMC Kalyan',
+        commodity: 'Onion',
+        variety: 'Local',
+        grade: 'FAQ',
+        arrival_date: '22/12/2026',
+        min_price: '1800',
+        modal_price: '2000',
+        max_price: '2200',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the onion price in Maharashtra?' }],
+      location: { state: 'Tamil Nadu', district: 'Coimbatore' },
+    }));
+    assert.equal(response.status, 200);
+    assert.equal(dataQuery?.searchParams.get('filters[state]'), 'Maharashtra');
+    assert.equal(dataQuery?.searchParams.has('filters[district]'), false);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
 test('chat API answers general questions without requesting official prices', async () => {
   const previousKey = process.env.GROQ_API_KEY;
   const previousDataKey = process.env.DATAGOV_API_KEY;
