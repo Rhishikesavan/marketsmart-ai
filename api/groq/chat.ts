@@ -1,6 +1,3 @@
-import { fetchAllPages, filterExactRecords, latestPerMarket, parseDailyRecord } from '../../services/marketData.ts';
-import type { ApiPage, GovernmentPrice } from '../../services/marketData.ts';
-
 export const config = {
   runtime: 'edge',
 };
@@ -17,16 +14,60 @@ interface ChatIntent {
   districts: string[];
 }
 
-type ChatMarketRecord = Pick<
-  GovernmentPrice,
-  'state' | 'district' | 'market' | 'commodity' | 'variety' | 'grade' |
-  'arrivalDate' | 'minPrice' | 'modalPrice' | 'maxPrice'
->;
+interface ChatMarketRecord {
+  state: string;
+  district: string;
+  market: string;
+  commodity: string;
+  variety: string;
+  grade: string;
+  arrivalDate: string;
+  minPrice: number | null;
+  modalPrice: number;
+  maxPrice: number | null;
+}
 
 const DAILY_RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
 const MAX_MARKET_RECORDS = 20;
 const DATA_PAGE_SIZE = 500;
 const MAX_RATE_LIMIT_RETRIES = 3;
+const parseChatRecord = (value: unknown): ChatMarketRecord | null => {
+  if (typeof value !== 'object' || value === null) return null;
+  const row = value as Record<string, unknown>;
+  const text = (field: unknown): string =>
+    typeof field === 'string' || typeof field === 'number' ? String(field).trim() : '';
+  const price = (field: unknown): number | null => {
+    if (typeof field !== 'number' && typeof field !== 'string') return null;
+    const parsed = typeof field === 'number' ? field : Number(field.replace(/,/g, '').trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  };
+  const modalPrice = price(row.modal_price);
+  if (modalPrice === null) return null;
+  return {
+    state: text(row.state),
+    district: text(row.district),
+    market: text(row.market),
+    commodity: text(row.commodity),
+    variety: text(row.variety),
+    grade: text(row.grade),
+    arrivalDate: text(row.arrival_date),
+    minPrice: price(row.min_price),
+    modalPrice,
+    maxPrice: price(row.max_price),
+  };
+};
+const arrivalTimestamp = (value: string): number => {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value.trim());
+  if (!match) return -1;
+  const [, dayText, monthText, yearText] = match;
+  const date = new Date(Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText)));
+  if (
+    date.getUTCDate() !== Number(dayText) ||
+    date.getUTCMonth() !== Number(monthText) - 1 ||
+    date.getUTCFullYear() !== Number(yearText)
+  ) return -1;
+  return date.getTime();
+};
 
 const jsonResponse = (
   body: Record<string, unknown>,
@@ -174,15 +215,14 @@ const fetchOfficialPrices = async (
   districts: string[],
   apiKey: string
 ): Promise<ChatMarketRecord[]> => {
-  const rawRecords = await fetchAllPages<Record<string, unknown>>(async (
-    offset,
-    limit
-  ): Promise<ApiPage<Record<string, unknown>>> => {
+  const rawRecords: unknown[] = [];
+  let total: number | null = null;
+  while (total === null || rawRecords.length < total) {
     const url = new URL(`https://api.data.gov.in/resource/${DAILY_RESOURCE_ID}`);
     url.searchParams.set('api-key', apiKey);
     url.searchParams.set('format', 'json');
-    url.searchParams.set('limit', String(limit));
-    url.searchParams.set('offset', String(offset));
+    url.searchParams.set('limit', String(DATA_PAGE_SIZE));
+    url.searchParams.set('offset', String(rawRecords.length));
     url.searchParams.set('filters[commodity]', commodity);
     url.searchParams.set('filters[state]', state);
     if (districts.length === 1) url.searchParams.set('filters[district]', districts[0]);
@@ -207,36 +247,43 @@ const fetchOfficialPrices = async (
     }
 
     const data = await response.json() as { records?: unknown; total?: unknown };
-    const total = Number(data.total);
-    if (!Array.isArray(data.records) || !Number.isFinite(total) || total < 0) {
+    const pageTotal = Number(data.total);
+    if (!Array.isArray(data.records) || !Number.isFinite(pageTotal) || pageTotal < 0) {
       throw new Error('Data.gov.in returned an invalid mandi price response.');
     }
-    return { records: data.records as Record<string, unknown>[], total };
-  }, DATA_PAGE_SIZE);
+    if (total !== null && total !== pageTotal) {
+      throw new Error('Data.gov.in returned inconsistent totals while paging mandi prices.');
+    }
+    total = pageTotal;
+    rawRecords.push(...data.records);
+    if (rawRecords.length >= total) break;
+    if (data.records.length === 0) {
+      throw new Error('Data.gov.in returned an empty page before all mandi prices were loaded.');
+    }
+  }
 
-  const parsedRecords = rawRecords
-    .map(parseDailyRecord)
-    .filter((record): record is GovernmentPrice => record !== null);
-  const stateRecords = filterExactRecords(parsedRecords, commodity, { state });
-  const districtRecords = districts.length > 0
-    ? stateRecords.filter((record) => districts.some((district) =>
-      record.district.toLocaleLowerCase('en-IN') === district.toLocaleLowerCase('en-IN')
-    ))
-    : stateRecords;
-  return latestPerMarket(districtRecords)
-    .slice(0, MAX_MARKET_RECORDS)
-    .map(({ state: recordState, district: recordDistrict, market, commodity: recordCommodity, variety, grade, arrivalDate, minPrice, modalPrice, maxPrice }) => ({
-      state: recordState,
-      district: recordDistrict,
-      market,
-      commodity: recordCommodity,
-      variety,
-      grade,
-      arrivalDate,
-      minPrice,
-      modalPrice,
-      maxPrice,
-    }));
+  const normalize = (value: string) => value.trim().toLocaleLowerCase('en-IN');
+  const selectedDistricts = districts.map(normalize);
+  const latestByMarket = new Map<string, ChatMarketRecord>();
+  for (const rawRecord of rawRecords) {
+    const record = parseChatRecord(rawRecord);
+    if (!record || normalize(record.commodity) !== normalize(commodity) || normalize(record.state) !== normalize(state)) continue;
+    if (selectedDistricts.length > 0 && !selectedDistricts.includes(normalize(record.district))) continue;
+    const key = [
+      record.state,
+      record.district,
+      record.market,
+      record.commodity,
+      record.variety,
+      record.grade,
+    ].map(normalize).join('|');
+    const previous = latestByMarket.get(key);
+    if (!previous || arrivalTimestamp(record.arrivalDate) > arrivalTimestamp(previous.arrivalDate)) {
+      latestByMarket.set(key, record);
+    }
+  }
+  return [...latestByMarket.values()]
+    .slice(0, MAX_MARKET_RECORDS);
 };
 
 export default async function handler(request: Request): Promise<Response> {
