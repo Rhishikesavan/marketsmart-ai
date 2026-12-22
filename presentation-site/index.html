@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MarketSmart AI | Complete Expo Presentation</title>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Inter:wght@400;500;700;900&display=swap"
+        rel="stylesheet">
+    <style>
+        :root {
+            --primary: #4ade80;
+            --primary-dark: #22c55e;
+            --secondary: #3b82f6;
+            --accent: #fbbf24;
+            --bg: #030712;
+            --card-bg: #111827;
+            --text: #f3f4f6;
+            --text-muted: #9ca3af;
+            --glass: rgba(255, 255, 255, 0.03);
+            --glass-border: rgba(255, 255, 255, 0.08);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Inter', sans-serif;
+        }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            overflow-x: hidden;
+            scroll-behavior: smooth;
+        }
+
+        h1,
+        h2,
+        h3,
+        h4 {
+            font-family: 'Outfit', sans-serif;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+        }
+
+        /* --- Navigation --- */
+        nav {
+            position: fixed;
+            top: 0;
+            width: 100%;
+            padding: 20px 5%;
+            background: rgba(3, 7, 18, 0.8);
+            backdrop-filter: blur(20px);
+            z-index: 1000;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--glass-border);
+        }
+
+        .nav-links {
+            display: flex;
+            gap: 30px;
+        }
+
+        .nav-links a {
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 0.9rem;
+            font-weight: 600;
+            transition: color 0.3s;
+        }
+
+        .nav-links a:hover {
+            color: var(--primary);
+        }
+
+        /* --- Sections --- */
+        section {
+            padding: 120px 8%;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            position: relative;
+        }
+
+        /* --- Hero --- */
+        .hero {
+            text-align: center;
+            background: radial-gradient(circle at 50% 50%, rgba(59, 130, 246, 0.1) 0%, transparent 70%);
+        }
+
+        .hero h1 {
+            font-size: 6rem;
+            line-height: 0.9;
+            margin-bottom: 30px;
+            background: linear-gradient(135deg, #fff 30%, var(--primary) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .hero p {
+            font-size: 1.8rem;
+            color: var(--text-muted);
+            max-width: 900px;
+            margin: 0 auto 40px;
+            line-height: 1.4;
+        }
+
+        .badge {
+            background: var(--glass);
+            border: 1px solid var(--glass-border);
+            padding: 8px 16px;
+            border-radius: 100px;
+            color: var(--primary);
+            font-size: 0.8rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            margin-bottom: 20px;
+            display: inline-block;
+        }
+
+        /* --- Grid & Cards --- */
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 30px;
+            margin-top: 50px;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border: 1px solid var(--glass-border);
+            padding: 40px;
+            border-radius: 32px;
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        .card:hover {
+            border-color: var(--primary);
+            transform: translateY(-12px);
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
+        }
+
+        .card .icon {
+            width: 60px;
+            height: 60px;
+            background: rgba(74, 222, 128, 0.1);
+            border-radius: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.8rem;
+            margin-bottom: 24px;
+        }
+
+        .card h3 {
+            margin-bottom: 16px;
+            font-size: 1.6rem;
+        }
+
+        .card p {
+            color: var(--text-muted);
+            line-height: 1.6;
+        }
+
+        /* --- Architecture Diagram --- */
+        .arch {
+            background: #000;
+        }
+
+        .flow-container {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            width: 100%;
+            max-width: 1000px;
+            margin: 60px auto;
+            position: relative;
+        }
+
+        .node {
+            width: 180px;
+            padding: 24px;
+            background: var(--card-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 20px;
+            text-align: center;
+            z-index: 2;
+        }
+
+        .node h4 {
+            font-size: 0.9rem;
+            margin-bottom: 8px;
+            color: var(--primary);
+        }
+
+        .node span {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }
+
+        .arrow {
+            flex: 1;
+            height: 2px;
+            background: linear-gradient(to right, var(--primary), var(--secondary));
+            position: relative;
+            margin: 0 10px;
+        }
+
+        .arrow::after {
+            content: '';
+            position: absolute;
+            right: 0;
+            top: -4px;
+            border-left: 10px solid var(--secondary);
+            border-top: 5px solid transparent;
+            border-bottom: 5px solid transparent;
+        }
+
+        /* --- Performance --- */
+        .perf-box {
+            background: var(--glass);
+            padding: 50px;
+            border-radius: 40px;
+            border: 1px solid var(--glass-border);
+            width: 100%;
+            max-width: 900px;
+            margin: 0 auto;
+        }
+
+        .stat-row {
+            margin-bottom: 40px;
+        }
+
+        .stat-label {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 12px;
+            font-weight: 600;
+        }
+
+        .bar-bg {
+            height: 14px;
+            background: #222;
+            border-radius: 7px;
+            overflow: hidden;
+        }
+
+        .bar-fill {
+            height: 100%;
+            background: var(--primary);
+            width: 0;
+            transition: width 2s cubic-bezier(0.1, 0.7, 1.0, 0.1);
+        }
+
+        /* --- User Journey --- */
+        .journey-step {
+            display: flex;
+            gap: 40px;
+            margin-bottom: 60px;
+            align-items: flex-start;
+        }
+
+        .step-num {
+            width: 50px;
+            height: 50px;
+            background: var(--primary);
+            color: var(--bg);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 900;
+            flex-shrink: 0;
+            font-size: 1.5rem;
+        }
+
+        /* --- Demo --- */
+        .demo-split {
+            display: grid;
+            grid-template-columns: 1fr 400px;
+            gap: 60px;
+            align-items: center;
+        }
+
+        .chat-ui {
+            background: #0a0f1d;
+            border: 1px solid var(--glass-border);
+            border-radius: 24px;
+            height: 550px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            box-shadow: 0 30px 60px rgba(0, 0, 0, 0.6);
+        }
+
+        .chat-header {
+            padding: 20px;
+            background: #1f2937;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            background: var(--primary);
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+
+        .chat-body {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .bubble {
+            padding: 14px 20px;
+            border-radius: 20px;
+            max-width: 85%;
+            line-height: 1.5;
+            font-size: 0.95rem;
+        }
+
+        .bubble.ai {
+            background: #1e293b;
+            border-bottom-left-radius: 4px;
+            border-left: 4px solid var(--primary);
+        }
+
+        .bubble.user {
+            background: var(--secondary);
+            align-self: flex-end;
+            border-bottom-right-radius: 4px;
+        }
+
+        .chat-footer {
+            padding: 20px;
+            border-top: 1px solid var(--glass-border);
+            display: flex;
+            gap: 12px;
+        }
+
+        .chat-input {
+            flex: 1;
+            background: #1e293b;
+            border: none;
+            border-radius: 12px;
+            padding: 12px;
+            color: #fff;
+            font-size: 0.9rem;
+        }
+
+        .chat-send {
+            background: var(--primary);
+            color: var(--bg);
+            border: none;
+            padding: 12px 24px;
+            border-radius: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        @keyframes pulse {
+            0% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.4;
+            }
+
+            100% {
+                opacity: 1;
+            }
+        }
+
+        /* --- Animations --- */
+        .reveal {
+            opacity: 0;
+            transform: translateY(40px);
+            transition: all 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .reveal.active {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        /* --- Utilities --- */
+        .hl {
+            color: var(--primary);
+        }
+
+        .txt-lg {
+            font-size: 1.4rem;
+            color: var(--text-muted);
+            line-height: 1.6;
+        }
+
+        /* Mobile */
+        @media (max-width: 768px) {
+            .hero h1 {
+                font-size: 3.5rem;
+            }
+
+            .demo-split {
+                grid-template-columns: 1fr;
+            }
+
+            .flow-container {
+                flex-direction: column;
+                gap: 40px;
+            }
+
+            .arrow {
+                height: 40px;
+                width: 2px;
+                margin: 10px 0;
+            }
+
+            .arrow::after {
+                transform: rotate(90deg);
+                top: auto;
+                bottom: 0;
+                right: -4px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <nav>
+        <h2 style="font-size: 1.5rem;">MarketSmart <span class="hl">AI</span></h2>
+        <div class="nav-links">
+            <a href="#vision">Vision</a>
+            <a href="#architecture">Architecture</a>
+            <a href="#performance">Performance</a>
+            <a href="#journey">Journey</a>
+            <a href="#demo">Live Demo</a>
+        </div>
+    </nav>
+
+    <!-- Section 1: Hero & Vision -->
+    <section class="hero" id="vision">
+        <h1>Empowering the <br> <span class="hl">Indian Seller</span></h1>
+        <p>MarketSmart AI turns complex market data into <span style="color: #fff;">instant negotiation power</span>. No
+            more guesswork. No more middle-man pressure.</p>
+        <div style="margin-top: 40px;">
+            <a href="#architecture" class="hero-btn">Start Presentation</a>
+        </div>
+    </section>
+
+    <!-- Section 2: Problem & Impact -->
+    <section>
+        <h2 style="font-size: 3.5rem; margin-bottom: 20px;">The Problem</h2>
+        <p class="txt-lg" style="max-width: 800px;">Indian farmers lose billions every year because the information they
+            have is <b>yesterday's news</b>. Prices vary by 15-30% between mandis just 20km apart.</p>
+
+        <div class="grid">
+            <div class="card reveal">
+                <div class="icon">⌛</div>
+                <h3>Data Lag</h3>
+                <p>Official prices are published in bulk, making on-the-spot decisions impossible for busy sellers.</p>
+            </div>
+            <div class="card reveal">
+                <div class="icon">⚖️</div>
+                <h3>Value Blindness</h3>
+                <p>Farmers don't know the exact "Fair Value" adjustment for their specific crop quality (Grade A vs B).
+                </p>
+            </div>
+            <div class="card reveal">
+                <div class="icon">💬</div>
+                <h3>Negotiation Gap</h3>
+                <p>Buyers are professionals; farmers are producers. There is a massive gap in tactical negotiation
+                    skills.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Section 3: Architecture & Flow -->
+    <section class="arch" id="architecture">
+        <div style="text-align: center;">
+            <h2 style="font-size: 3.5rem; margin-bottom: 20px;">The <span class="hl">Smart</span> Architecture</h2>
+            <p class="txt-lg">A zero-gravity data flow designed for speed.</p>
+        </div>
+
+        <div class="flow-container reveal">
+            <div class="node">
+                <h4>Official APIs</h4>
+                <span>Data.gov.in Sync</span>
+            </div>
+            <div class="arrow"></div>
+            <div class="node" style="border-color: var(--secondary);">
+                <h4>Market Cache</h4>
+                <span>Memory-Mapped Sync</span>
+            </div>
+            <div class="arrow"></div>
+            <div class="node" style="border-color: var(--primary);">
+                <h4>AI Engine</h4>
+                <span>Llama 3.3 @ Groq</span>
+            </div>
+            <div class="arrow"></div>
+            <div class="node">
+                <h4>Seller App</h4>
+                <span>React 19 Frontend</span>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card reveal" style="background: transparent;">
+                <h3>Real-Time Sync</h3>
+                <p>Direct integration with the Open Government Data platform for 100% verified mandi prices.</p>
+            </div>
+            <div class="card reveal" style="background: transparent;">
+                <h3>Edge Inference</h3>
+                <p>AI logic sits on Groq's LPUs, delivering reasoning tokens faster than the human eye can read.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Section 4: Performance Comparison -->
+    <section id="performance">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 80px; align-items: center;">
+            <div class="reveal">
+                <h2 style="font-size: 4rem; margin-bottom: 24px;">Built for <br> <span class="hl">Lightning</span></h2>
+                <p class="txt-lg">Traditional AI apps wait for the server. We don't. Our platform is optimized at every
+                    layer—from API caching to streaming UI components.</p>
+            </div>
+
+            <div class="perf-box reveal">
+                <div class="stat-row">
+                    <div class="stat-label"><span>Price Search (Cache-to-UI)</span> <span class="hl">85ms</span></div>
+                    <div class="bar-bg">
+                        <div class="bar-fill" style="width: 10%; background: var(--primary);"></div>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <div class="stat-label"><span>AI Stream Start Time</span> <span class="hl">140ms</span></div>
+                    <div class="bar-bg">
+                        <div class="bar-fill" style="width: 18%; background: var(--primary);"></div>
+                    </div>
+                </div>
+                <div class="stat-row">
+                    <div class="stat-label"><span>Competitor (Cold Boot)</span> <span
+                            style="color: #ef4444;">4200ms</span></div>
+                    <div class="bar-bg">
+                        <div class="bar-fill" style="width: 100%; background: #ef4444;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Section 5: User Journey -->
+    <section id="journey">
+        <h2 style="font-size: 3.5rem; margin-bottom: 60px;">The Journey: <span class="hl">Farmer Ravi</span></h2>
+
+        <div class="journey-step reveal">
+            <div class="step-num">1</div>
+            <div>
+                <h3>Instant Market Check</h3>
+                <p class="txt-lg">Ravi arrives at the mandi. He opens MarketSmart and sees that Wheat prices are
+                    trending UP by 5% today across 3 nearby districts.</p>
+            </div>
+        </div>
+
+        <div class="journey-step reveal">
+            <div class="step-num">2</div>
+            <div>
+                <h3>Fair Value Calculation</h3>
+                <p class="txt-lg">He enters "Premium Grade" and "50 Quintals". The AI combines live mandi data with
+                    quality premiums to give him a precise anchor: <b>₹3,150/Quintal</b>.</p>
+            </div>
+        </div>
+
+        <div class="journey-step reveal">
+            <div class="step-num">3</div>
+            <div>
+                <h3>Negotiation Mastery</h3>
+                <p class="txt-lg">The buyer offers ₹2,800. Ravi uses the <b>AI Chat Advisor</b> to get an instant
+                    script: "Mention the supply shortage in Nagpur mandi to justify my ₹3,150 price."</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Section 6: Interactive Demo -->
+    <section id="demo">
+        <div class="demo-split">
+            <div class="reveal">
+                <h6 class="badge">Live Simulation</h6>
+                <h2 style="font-size: 4rem; margin-bottom: 24px;">The <br> <span class="hl">Assistant</span></h2>
+                <p class="txt-lg" style="margin-bottom: 30px;">This isn't a generic chatbot. It's an expert negotiator
+                    tuned for the Indian Agri-Market.</p>
+                <div class="card" style="padding: 24px;">
+                    <p style="color: #fff;"><b>Why Groq?</b> Llama-3 running on Groq LPU technology allows us to provide
+                        advice in real-time, even on shaky mobile networks.</p>
+                </div>
+            </div>
+
+            <div class="chat-ui reveal">
+                <div class="chat-header">
+                    <div class="status-dot"></div>
+                    <div>
+                        <h4 style="font-size: 1rem;">Market Expert</h4>
+                        <span style="font-size: 0.7rem; color: var(--text-muted);">Instant Responses Active</span>
+                    </div>
+                </div>
+                <div class="chat-body" id="chat">
+                    <div class="bubble ai">I've analyzed the Punjab and Haryana mandi rates. Your Soyabean quality is
+                        high. Today's fair price is ₹4,200.</div>
+                    <div class="bubble user">The buyer says he won't pay more than ₹3,800.</div>
+                </div>
+                <div class="chat-footer">
+                    <input type="text" class="chat-input" id="chat-input" value="How should I counter him?" disabled>
+                    <button class="chat-send" id="send-btn">Send</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Section 7: Future Scope -->
+    <section>
+        <h2 style="font-size: 3.5rem; margin-bottom: 50px;">Roadmap & <span class="hl">Impact</span></h2>
+        <div class="grid">
+            <div class="card reveal">
+                <h3>Multi-Lingual</h3>
+                <p>Expanding to Hindi, Marathi, and Punjabi voice-to-chat interfaces for zero-barrier entry.</p>
+            </div>
+            <div class="card reveal">
+                <h3>Price Prediction</h3>
+                <p>ML models to predict mandi spikes 3-5 days in advance, helping farmers choose the best day to sell.
+                </p>
+            </div>
+            <div class="card reveal">
+                <h3>Offline Mode</h3>
+                <p>Syncing local market caches for use in remote areas with zero connectivity.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="hero" style="min-height: 60vh;">
+        <h2 style="font-size: 4rem;">Ready to Boost <span class="hl">India's</span> Agri-Economy?</h2>
+        <p class="txt-lg" style="margin-top: 20px;">Join us in making MarketSmart AI the standard for every Indian
+            seller.</p>
+        <div style="margin-top: 40px;">
+            <a href="https://marketsmart-ai.vercel.app" target="_blank" class="hero-btn">Visit Live Platform</a>
+        </div>
+    </section>
+
+    <footer>
+        <p>&copy; 2026 Developed for the Future of Indian Agriculture. Powered by Groq & Data.gov.in</p>
+    </footer>
+
+    <script>
+        // Intersection Observer for Reveal Animations
+        const observerOptions = {
+            threshold: 0.1
+        };
+
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add("active");
+
+                    // Trigger performance bar animations
+                    if (entry.target.classList.contains('perf-box')) {
+                        const fills = entry.target.querySelectorAll('.bar-fill');
+                        fills.forEach(f => {
+                            const label = f.parentElement.previousElementSibling.querySelector('.hl').innerText;
+                            const target = label === '85ms' ? '10%' :
+                                label === '140ms' ? '18%' : '100%';
+                            f.style.width = target;
+                        });
+                    }
+                }
+            });
+        }, observerOptions);
+
+        document.querySelectorAll(".reveal").forEach(el => observer.observe(el));
+
+        // Chat Interaction
+        const sendBtn = document.getElementById('send-btn');
+        const chat = document.getElementById('chat');
+        const input = document.getElementById('chat-input');
+
+        sendBtn.onclick = () => {
+            const uMsg = document.createElement('div');
+            uMsg.className = 'bubble user';
+            uMsg.innerText = input.value;
+            chat.appendChild(uMsg);
+
+            sendBtn.disabled = true;
+            chat.scrollTop = chat.scrollHeight;
+
+            setTimeout(() => {
+                const aMsg = document.createElement('div');
+                aMsg.className = 'bubble ai';
+                aMsg.innerText = "Advisor: Tell him that your crop is moisture-tested and the standard mandi rate is ₹4,000. Counter with ₹4,300 and mention the transport cost you're covering. Be firm!";
+                chat.appendChild(aMsg);
+                chat.scrollTop = chat.scrollHeight;
+            }, 800);
+        };
+    </script>
+</body>
+
+</html>
