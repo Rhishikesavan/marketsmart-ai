@@ -465,8 +465,8 @@
     <!-- Section 2: Problem & Impact -->
     <section>
         <h2 style="font-size: 3.5rem; margin-bottom: 20px;">The Problem</h2>
-        <p class="txt-lg" style="max-width: 800px;">Indian farmers lose billions every year because the information they
-            have is <b>yesterday's news</b>. Prices vary by 15-30% between mandis just 20km apart.</p>
+        <p class="txt-lg" style="max-width: 800px;">Compare official records by commodity, variety, grade, market, and
+            arrival date before discussing an offer. Missing records should remain missing—not be replaced with guesses.</p>
 
         <div class="grid">
             <div class="card reveal">
@@ -476,8 +476,8 @@
             </div>
             <div class="card reveal">
                 <div class="icon">⚖️</div>
-                <h3>Value Blindness</h3>
-                <p>Farmers don't know the exact "Fair Value" adjustment for their specific crop quality (Grade A vs B).
+                <h3>Like-for-like Comparison</h3>
+                <p>Compare the same commodity, variety, and government grade across markets; do not mix different crops or grades.
                 </p>
             </div>
             <div class="card reveal">
@@ -508,8 +508,8 @@
             </div>
             <div class="arrow"></div>
             <div class="node" style="border-color: var(--primary);">
-                <h4>AI Engine</h4>
-                <span>Llama 3.3 @ Groq</span>
+                <h4>Government Data</h4>
+                <span>data.gov.in mandi records</span>
             </div>
             <div class="arrow"></div>
             <div class="node">
@@ -521,11 +521,11 @@
         <div class="grid">
             <div class="card reveal" style="background: transparent;">
                 <h3>Real-Time Sync</h3>
-                <p>Direct integration with the Open Government Data platform for 100% verified mandi prices.</p>
+                <p>Official mandi records from data.gov.in, shown with their reported arrival dates and price-range checks.</p>
             </div>
             <div class="card reveal" style="background: transparent;">
-                <h3>Edge Inference</h3>
-                <p>AI logic sits on Groq's LPUs, delivering reasoning tokens faster than the human eye can read.</p>
+                <h3>Price Validation</h3>
+                <p>Comparisons use records for the same commodity, variety, and grade. Missing records are not estimated.</p>
             </div>
         </div>
     </section>
@@ -571,17 +571,15 @@
             <div class="step-num">1</div>
             <div>
                 <h3>Instant Market Check</h3>
-                <p class="txt-lg">Ravi arrives at the mandi. He opens MarketSmart and sees that Wheat prices are
-                    trending UP by 5% today across 3 nearby districts.</p>
+                <p class="txt-lg">Ravi opens MarketSmart and checks government-reported wheat records for his selected markets, varieties, and grades.</p>
             </div>
         </div>
 
         <div class="journey-step reveal">
             <div class="step-num">2</div>
             <div>
-                <h3>Fair Value Calculation</h3>
-                <p class="txt-lg">He enters "Premium Grade" and "50 Quintals". The AI combines live mandi data with
-                    quality premiums to give him a precise anchor: <b>₹3,150/Quintal</b>.</p>
+                <h3>Compare Reported Prices</h3>
+                <p class="txt-lg">He checks the reported minimum, modal, and maximum rates, along with the mandi, variety, grade, and arrival date.</p>
             </div>
         </div>
 
@@ -589,8 +587,7 @@
             <div class="step-num">3</div>
             <div>
                 <h3>Negotiation Mastery</h3>
-                <p class="txt-lg">The buyer offers ₹2,800. Ravi uses the <b>AI Chat Advisor</b> to get an instant
-                    script: "Mention the supply shortage in Nagpur mandi to justify my ₹3,150 price."</p>
+                <p class="txt-lg">Ravi compares the same variety and grade at other markets before discussing the buyer's offer. The app does not invent a target price.</p>
             </div>
         </div>
     </section>
@@ -600,12 +597,12 @@
         <div class="demo-split">
             <div class="reveal">
                 <h6 class="badge">Live Simulation</h6>
-                <h2 style="font-size: 4rem; margin-bottom: 24px;">The <br> <span class="hl">Assistant</span></h2>
+                <h2 style="font-size: 4rem; margin-bottom: 24px;">Seller <br> <span class="hl">Checklist</span></h2>
                 <p class="txt-lg" style="margin-bottom: 30px;">This isn't a generic chatbot. It's an expert negotiator
                     tuned for the Indian Agri-Market.</p>
                 <div class="card" style="padding: 24px;">
-                    <p style="color: #fff;"><b>Why Groq?</b> Llama-3 running on Groq LPU technology allows us to provide
-                        advice in real-time, even on shaky mobile networks.</p>
+                    <p style="color: #fff;"><b>Why official records?</b> A mandi figure should include its source,
+                        variety, grade, and government arrival date. Missing records are not replaced with guesses.</p>
                 </div>
             </div>
 
@@ -613,14 +610,13 @@
                 <div class="chat-header">
                     <div class="status-dot"></div>
                     <div>
-                        <h4 style="font-size: 1rem;">Market Expert</h4>
-                        <span style="font-size: 0.7rem; color: var(--text-muted);">Instant Responses Active</span>
+                        <h4 style="font-size: 1rem;">Market Comparison</h4>
+                        <span style="font-size: 0.7rem; color: var(--text-muted);">Government records only</span>
                     </div>
                 </div>
                 <div class="chat-body" id="chat">
-                    <div class="bubble ai">I've analyzed the Punjab and Haryana mandi rates. Your Soyabean quality is
-                        high. Today's fair price is ₹4,200.</div>
-                    <div class="bubble user">The buyer says he won't pay more than ₹3,800.</div>
+                    <div class="bubble ai">Check the arrival date, variety, and grade. Compare the same crop at another mandi before deciding.</div>
+                    <div class="bubble user">How do I compare two mandi records?</div>
                 </div>
                 <div class="chat-footer">
                     <input type="text" class="chat-input" id="chat-input" value="How should I counter him?" disabled>
@@ -639,8 +635,8 @@
                 <p>Expanding to Hindi, Marathi, and Punjabi voice-to-chat interfaces for zero-barrier entry.</p>
             </div>
             <div class="card reveal">
-                <h3>Price Prediction</h3>
-                <p>ML models to predict mandi spikes 3-5 days in advance, helping farmers choose the best day to sell.
+                <h3>Monthly Price History</h3>
+                <p>Show monthly averages from real daily records, including the number of dates reported in each month.
                 </p>
             </div>
             <div class="card reveal">
@@ -656,12 +652,12 @@
         <p class="txt-lg" style="margin-top: 20px;">Join us in making MarketSmart AI the standard for every Indian
             seller.</p>
         <div style="margin-top: 40px;">
-            <a href="https://marketsmart-ai.vercel.app" target="_blank" class="hero-btn">Visit Live Platform</a>
+            <a href="https://marketsmart-ai-two.vercel.app" target="_blank" class="hero-btn">Visit Live Platform</a>
         </div>
     </section>
 
     <footer>
-        <p>&copy; 2026 Developed for the Future of Indian Agriculture. Powered by Groq & Data.gov.in</p>
+        <p>&copy; 2026 Developed for the Future of Indian Agriculture. Government price data from data.gov.in.</p>
     </footer>
 
     <script>
@@ -708,7 +704,7 @@
             setTimeout(() => {
                 const aMsg = document.createElement('div');
                 aMsg.className = 'bubble ai';
-                aMsg.innerText = "Advisor: Tell him that your crop is moisture-tested and the standard mandi rate is ₹4,000. Counter with ₹4,300 and mention the transport cost you're covering. Be firm!";
+                aMsg.innerText = "Advisor: Check the official arrival date and compare the same variety and grade at another mandi. Confirm quality, weighing, transport, and deductions before agreeing.";
                 chat.appendChild(aMsg);
                 chat.scrollTop = chat.scrollHeight;
             }, 800);

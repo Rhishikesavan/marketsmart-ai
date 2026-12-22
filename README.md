@@ -1,57 +1,42 @@
 # MarketSmart AI
 
-**MarketSmart AI** is a modern, high-performance web application designed to empower Indian farmers and agricultural sellers with real-time market data and actionable AI-driven insights. 
+MarketSmart AI helps Indian farmers compare official mandi prices. Prices come from the Government of India's data.gov.in API; the app does not generate, estimate, or fill in missing prices.
 
-By aggregating live commodity prices from mandis (agricultural markets) across India via the official government API (`data.gov.in`), the platform ensures sellers are never in the dark about current market trends. It goes a step further by integrating blazing-fast AI analysis (powered by Groq) to calculate fair market values and generate personalized negotiation strategies.
+## Price data and safeguards
 
-## ✨ Key Features
-- **Live Mandi Rates:** Real-time tracking and comparison of agricultural commodity prices across various states and districts in India.
-- **AI Fair Value Calculator:** Uses advanced LLMs to determine the fair market value of crops based on real-time rates, quality grades (Premium, Standard, Economy), and quantities.
-- **Smart Negotiation Assistant:** Provides simple, practical, and localized advice to help farmers negotiate confidently with buyers and secure the best possible prices.
-- **Lightning Fast & Resilient:** Built with a React + Vite frontend, featuring persistent local data caching and a secure Vercel Edge proxy to bypass CORS restrictions and deliver instant load times.
+- Current daily mandi prices use resource `9ef84268-d588-465a-a308-a864a43d0070`.
+- Variety-wise historical prices use resource `35985678-0d79-46b4-9ed6-6f13308a1d24`.
+- Current records use lowercase fields such as `state`, `commodity`, `variety`, `grade`, `arrival_date`, `min_price`, `modal_price`, and `max_price`.
+- Historical records use capitalized fields such as `State`, `Commodity`, `Variety`, `Grade`, `Arrival_Date`, `Min_Price`, `Modal_Price`, and `Max_Price`. The history API requires State and District filters. The app enforces exact matching for market, variety, and grade after pagination because those fields are not all exposed as server filters.
+- All listed prices are per quintal and are also shown per kg. Arrival dates come from the government record.
+- Empty, zero, non-numeric modal prices are excluded. Invalid min/modal/max ranges are flagged and excluded from comparisons.
+- Missing data stays missing. When an API request fails, a previously cached government record may be shown with its original arrival date and a stale-data notice.
+- Comparisons require a selected variety and grade. Averages and market differences are calculated only from valid records matching the selected filters.
+- Historical monthly averages use valid records grouped by year and month, and report distinct arrival dates.
+- Tamil Nadu's 2026-27 paddy procurement reference is in `config/procurement.ts`; it is not applied to rice.
 
-## 🛠️ Tech Stack
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, Framer Motion
-- **Backend/API:** Vercel Edge Functions (Serverless Proxy)
-- **Data Source:** India `data.gov.in` API
-- **AI Integration:** Groq API (`llama-3.1-8b-instant`)
+The data.gov.in API key is only used by the server-side Vercel function or the Vite development proxy. Never use a `VITE_` prefix for the key.
 
-## 🚀 Run Locally
+## Run locally
 
-**Prerequisites:**  Node.js
+Prerequisite: Node.js 24.
 
-1. Copy the example environment file and add your API keys:
-   ```bash
-   copy .env.example .env.local
-   ```
-   Set the following values in `.env.local` (these are server-side secrets; do not use `VITE_` prefixes):
+1. Copy `.env.example` to `.env.local` and add a data.gov.in API key:
    ```env
    DATAGOV_API_KEY=your_data_gov_key
-   GROQ_API_KEY=your_groq_api_key
    ```
-2. Install dependencies and run the development server:
+2. Install dependencies and start Vite:
    ```bash
    npm install
    npm run dev
    ```
-
-## 🌐 Deployment
-1. Create a new, empty repository under your GitHub account.
-2. In this folder, initialize Git and push the source to that repository:
+3. Run the price validation and calculation tests:
    ```bash
-   git init
-   git add .
-   git commit -m "Initial MarketSmart AI setup"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPOSITORY.git
-   git push -u origin main
+   npm test
    ```
-3. In Vercel, choose **Add New → Project**, import your GitHub repository, and keep the detected Vite settings.
-4. In the Vercel project settings, add `DATAGOV_API_KEY` and `GROQ_API_KEY` under **Environment Variables** for the environments you want to use, then redeploy.
 
-Do not commit `.env.local` or put secrets in `VITE_` variables; Vite exposes `VITE_` values in the browser bundle. The Vercel API routes use the server-side keys and keep them out of client code.
+`.env` and `.env.local` are ignored by Git. Do not commit API keys.
 
-To deploy from the command line after linking the project:
-```bash
-npx vercel --prod
-```
+## Deploy to Vercel
+
+Import the repository as a Vite project and set `DATAGOV_API_KEY` in Vercel's server-side Environment Variables for the environments you use. Redeploy after changing the key. Do not put the key in client-side `VITE_` variables.

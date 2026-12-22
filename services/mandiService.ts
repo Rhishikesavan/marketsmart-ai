@@ -1,110 +1,163 @@
-/// <reference types="vite/client" />
-import { MarketPrice } from '../types';
-import { MOCK_PRICE_DATA } from '../constants';
+import {
+  ApiPage,
+  filterExactRecords,
+  fetchAllPages,
+  GovernmentPrice,
+  MarketFilters,
+  parseDailyRecord,
+  parseHistoryRecord,
+} from './marketData';
 
-const RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
+const DAILY_RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
+const HISTORY_RESOURCE_ID = '35985678-0d79-46b4-9ed6-6f13308a1d24';
+const CACHE_TTL = 30 * 60 * 1000;
+const PAGE_SIZE = 500;
+const REQUEST_TIMEOUT_MS = 20_000;
 
-export interface DataGovRecord {
-    state: string;
-    district: string;
-    market: string;
-    commodity: string;
-    variety: string;
-    arrival_date: string;
-    min_price: string;
-    max_price: string;
-    modal_price: string;
+export interface MarketDataResult {
+  records: GovernmentPrice[];
+  cache: 'live' | 'cached' | 'stale';
+  error?: string;
 }
 
-const CACHE_TTL = 30 * 60 * 1000; // 30 minutes
+interface CachedResult {
+  records: GovernmentPrice[];
+  fetchedAt: number;
+}
 
-export const fetchMandiPrices = async (commodity: string): Promise<MarketPrice[]> => {
-    const cacheKey = `mandi_prices_${commodity}`;
-    const cachedData = localStorage.getItem(cacheKey);
-    if (cachedData) {
-        try {
-            const parsed = JSON.parse(cachedData);
-            if (Date.now() - parsed.timestamp < CACHE_TTL) {
-                return parsed.data;
-            }
-        } catch (e) {
-            console.warn('Failed to parse cached mandi prices');
-        }
-    }
+type Resource = 'daily' | 'history';
 
-    try {
-        // Map internal commodity names to common API names if needed
-        const apiCommodity = mapCommodityToApi(commodity);
+const cacheKey = (resource: Resource, commodity: string, filters: MarketFilters): string =>
+  `government_prices_${resource}_${JSON.stringify({ commodity, filters })}`;
 
-        // Use our own proxy route to avoid slow public CORS proxies
-        const url = `/api/data-gov/${RESOURCE_ID}?format=json&filters[commodity]=${encodeURIComponent(apiCommodity)}&limit=500&sort[arrival_date]=desc`;
-
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`API returned ${response.status}`);
-
-        const data = await response.json();
-        const records: DataGovRecord[] = (data.records || []).filter((r: any) => r.modal_price && r.modal_price !== "0");
-
-        // Helper to parse price reliably (handles strings with commas or already numbers)
-        const parsePrice = (p: string | number) => {
-            if (typeof p === 'number') return p;
-            return parseInt(p.replace(/,/g, '')) || 0;
-        };
-
-        // Calculate average modal price to show deviation as "Change"
-        const totalModal = records.reduce((sum, r) => sum + parsePrice(r.modal_price), 0);
-        const avgModal = records.length > 0 ? totalModal / records.length : 0;
-
-        const result = records.map((record, index) => {
-            const modal = parsePrice(record.modal_price);
-            const deviation = avgModal > 0 ? ((modal - avgModal) / avgModal) * 100 : 0;
-
-            return {
-                marketId: `api-${index}`,
-                marketName: record.market,
-                location: `${record.district}, ${record.state}`,
-                price: modal,
-                lastUpdate: record.arrival_date,
-                trend: (deviation >= 0 ? 'up' : 'down') as 'up' | 'down' | 'stable',
-                changePercent: parseFloat(deviation.toFixed(1))
-            };
-        });
-
-        localStorage.setItem(cacheKey, JSON.stringify({ data: result, timestamp: Date.now() }));
-        return result;
-    } catch (error) {
-        console.error('Error fetching mandi prices:', error);
-        throw error;
-    }
+const readCache = (key: string): CachedResult | null => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as CachedResult;
+    if (!Array.isArray(value.records) || !Number.isFinite(value.fetchedAt)) return null;
+    return value;
+  } catch (error) {
+    console.warn('Could not read cached government prices:', error);
+    return null;
+  }
 };
 
-export const getHybridMandiPrices = async (productId: string, productName: string): Promise<MarketPrice[]> => {
-    try {
-        const liveData = await fetchMandiPrices(productName);
+const writeCache = (key: string, records: GovernmentPrice[]): void => {
+  try {
+    localStorage.setItem(key, JSON.stringify({ records, fetchedAt: Date.now() } satisfies CachedResult));
+  } catch (error) {
+    console.warn('Could not cache government prices:', error);
+  }
+};
 
-        // If we have enough live data (>= 15 records), just use it
-        if (liveData.length >= 15) return liveData;
+const apiFilterNames: Record<keyof MarketFilters, string> = {
+  state: 'state',
+  district: 'district',
+  market: 'market',
+  variety: 'variety',
+  grade: 'grade',
+};
 
-        // Otherwise, fill gaps with estimated data for a complete national view
-        const estimates = MOCK_PRICE_DATA(productId);
-        const combined = [...liveData];
+const historyApiFilterNames: Record<keyof MarketFilters, string> = {
+  state: 'State',
+  district: 'District',
+  market: 'Market',
+  variety: 'Variety',
+  grade: 'Grade',
+};
 
-        estimates.forEach(est => {
-            // Only add estimate if the market isn't already in live data
-            if (!combined.some(live => live.marketName.toLowerCase() === est.marketName.toLowerCase())) {
-                combined.push(est);
-            }
-        });
+const loadAllRecords = async (
+  resource: Resource,
+  resourceId: string,
+  commodity: string,
+  filters: MarketFilters,
+  signal?: AbortSignal
+): Promise<GovernmentPrice[]> => {
+  if (resource === 'history' && (!filters.state || !filters.district)) {
+    throw new Error('Choose a state and district to query variety-wise price history.');
+  }
 
-        return combined;
-    } catch (error) {
-        console.warn('Returning full estimated dataset due to API error');
-        return MOCK_PRICE_DATA(productId);
+  const fieldNames = resource === 'history' ? historyApiFilterNames : apiFilterNames;
+  const entries = Object.entries({ commodity, ...filters })
+    .filter(([, value]) => typeof value === 'string' && value.trim())
+    .map(([key, value]) => [
+      `filters[${key === 'commodity' ? (resource === 'history' ? 'Commodity' : 'commodity') : fieldNames[key as keyof MarketFilters]}]`,
+      value as string,
+    ] as const);
+
+  const rawRecords = await fetchAllPages<Record<string, unknown>>(async (offset, limit): Promise<ApiPage<Record<string, unknown>>> => {
+    const query = new URLSearchParams({
+      format: 'json',
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (resource === 'history') query.set('sort[Arrival_Date]', 'desc');
+    for (const [key, value] of entries) query.set(key, value);
+
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await fetch(`/api/data-gov/${resourceId}?${query.toString()}`, { signal: requestSignal });
+    if (!response.ok) {
+      const message = await response.text();
+      throw new Error(`Data.gov.in ${resource} request failed (${response.status}): ${message}`);
     }
+
+    const data = await response.json() as { records?: unknown; total?: unknown };
+    const total = Number(data.total);
+    if (!Array.isArray(data.records) || !Number.isFinite(total) || total < 0) {
+      throw new Error(`Data.gov.in returned an invalid ${resource} response`);
+    }
+    return { records: data.records as Record<string, unknown>[], total };
+  }, PAGE_SIZE);
+
+  const parser = resource === 'history' ? parseHistoryRecord : parseDailyRecord;
+  return filterExactRecords(
+    rawRecords.map((record) => parser(record)).filter((record): record is GovernmentPrice => record !== null),
+    commodity,
+    filters
+  );
 };
 
-const mapCommodityToApi = (name: string): string => {
-    // Since we've updated PRODUCTS to use exact API names, we can just return the name.
-    // We keep this function for any future specific overrides if needed.
-    return name;
+const loadWithCache = async (
+  resource: Resource,
+  resourceId: string,
+  commodity: string,
+  filters: MarketFilters,
+  signal?: AbortSignal
+): Promise<MarketDataResult> => {
+  const key = cacheKey(resource, commodity, filters);
+  const cached = readCache(key);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
+    return { records: cached.records, cache: 'cached' };
+  }
+
+  try {
+    const records = await loadAllRecords(resource, resourceId, commodity, filters, signal);
+    writeCache(key, records);
+    return { records, cache: 'live' };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (cached) {
+      const message = error instanceof Error ? error.message : 'Unknown Data.gov.in error';
+      console.error(`Using dated cached government ${resource} records after API failure:`, error);
+      return { records: cached.records, cache: 'stale', error: message };
+    }
+    console.error(`Data.gov.in ${resource} request failed:`, error);
+    throw error;
+  }
 };
+
+export const fetchMandiPrices = (
+  commodity: string,
+  filters: MarketFilters = {},
+  signal?: AbortSignal
+): Promise<MarketDataResult> =>
+  loadWithCache('daily', DAILY_RESOURCE_ID, commodity, filters, signal);
+
+export const fetchMandiHistory = (
+  commodity: string,
+  filters: MarketFilters,
+  signal?: AbortSignal
+): Promise<MarketDataResult> =>
+  loadWithCache('history', HISTORY_RESOURCE_ID, commodity, filters, signal);

@@ -38,17 +38,26 @@ export default async function handler(req: Request) {
       headers: {
         'Accept': 'application/json',
       },
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {
-      throw new Error(`Upstream API error: ${response.status}`);
+      const body = await response.text();
+      return new Response(body, {
+        status: response.status,
+        headers: {
+          'Content-Type': response.headers.get('Content-Type') || 'application/json',
+          'Cache-Control': 'no-store',
+        },
+      });
     }
 
-    const data = await response.json();
-    return new Response(JSON.stringify(data), {
+    const body = await response.text();
+    return new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': response.headers.get('Content-Type') || 'application/json',
+        'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=600',
       },
     });
   } catch (error) {

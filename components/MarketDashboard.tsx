@@ -1,248 +1,347 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Product, MarketPrice } from '../types';
-import { PRODUCTS, MOCK_PRICE_DATA } from '../constants';
-import { fetchMandiPrices, getHybridMandiPrices } from '../services/mandiService';
+import React, { useEffect, useMemo, useState } from 'react';
+import { PRODUCTS } from '../constants';
+import { PROCUREMENT_REFERENCES } from '../config/procurement';
+import {
+  calculatePriceSummary,
+  deviationFromAverage,
+  GovernmentPrice,
+  latestPerMarket,
+  MarketFilters,
+  pricePerKg,
+} from '../services/marketData';
+import { fetchMandiPrices, MarketDataResult } from '../services/mandiService';
+
+type SortKey = 'market' | 'district' | 'variety' | 'grade' | 'modalPrice' | 'arrivalDate';
+type SortConfig = { key: SortKey; direction: 'asc' | 'desc' } | null;
+
+const pluralLabels = {
+  State: 'states',
+  District: 'districts',
+  Market: 'markets',
+  Variety: 'varieties',
+  Grade: 'grades',
+} as const;
+
+const formatPrice = (price: number | null): string =>
+  price === null ? '—' : `₹${price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+const formatPerKg = (price: number | null): string => {
+  const perKg = pricePerKg(price);
+  return perKg === null ? '—' : `₹${perKg.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+};
+
+const optionsFor = (records: GovernmentPrice[], key: keyof MarketFilters): string[] =>
+  [...new Set(records.map((record) => record[key] as string).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+
+const matchesSearch = (record: GovernmentPrice, query: string): boolean =>
+  [record.market, record.district, record.state, record.variety, record.grade]
+    .some((value) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
 const MarketDashboard: React.FC = () => {
-  const [selectedProductId, setSelectedProductId] = useState<string>(PRODUCTS[0].id);
+  const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
   const [filterText, setFilterText] = useState('');
-  const [sortConfig, setSortConfig] = useState<{ key: keyof MarketPrice, direction: 'asc' | 'desc' } | null>(null);
-  const [marketPrices, setMarketPrices] = useState<MarketPrice[]>([]);
+  const [filters, setFilters] = useState<MarketFilters>({});
+  const [sortConfig, setSortConfig] = useState<SortConfig>(null);
+  const [marketPrices, setMarketPrices] = useState<GovernmentPrice[]>([]);
+  const [dataStatus, setDataStatus] = useState<MarketDataResult['cache'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const currentProduct = PRODUCTS.find(p => p.id === selectedProductId);
+  const currentProduct = PRODUCTS.find((product) => product.id === selectedProductId);
 
   useEffect(() => {
-    const loadPrices = async () => {
-      if (!currentProduct) return;
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await getHybridMandiPrices(selectedProductId, currentProduct.name);
-        setMarketPrices(data);
-      } catch (err: any) {
-        if (err.message === 'API_KEY_MISSING') {
-          setError('Please update your API key in the .env.local file to see live data.');
-        } else {
-          setError('Switching to estimated rates due to connection issue.');
-        }
-        setMarketPrices(MOCK_PRICE_DATA(selectedProductId));
-      } finally {
-        // Minor delay to prevent flicker if data is cached
-        setTimeout(() => setLoading(false), 100);
-      }
-    };
-    loadPrices();
-  }, [selectedProductId, currentProduct]);
+    if (!currentProduct) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    setMarketPrices([]);
 
-  const stats = useMemo(() => {
-    if (!marketPrices || marketPrices.length === 0) {
-      return { highest: 0, lowest: 0, avg: 0, volatility: "0.0" };
-    }
-    const prices = marketPrices.map(m => m.price);
-    const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
-    return {
-      highest: Math.max(...prices),
-      lowest: Math.min(...prices),
-      avg: Math.round(avg),
-      volatility: avg > 0 ? (((Math.max(...prices) - Math.min(...prices)) / avg) * 100).toFixed(1) : "0.0"
-    };
-  }, [marketPrices]);
+    fetchMandiPrices(currentProduct.name, filters, controller.signal)
+      .then((result) => {
+        setMarketPrices(result.records);
+        setDataStatus(result.cache);
+        setError(result.error || null);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Unknown Data.gov.in error';
+        setError(`Could not load government prices. ${message}`);
+        setMarketPrices([]);
+        setDataStatus(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
 
-  const sortedAndFiltered = useMemo(() => {
-    let items = marketPrices.filter(m =>
-      m.marketName.toLowerCase().includes(filterText.toLowerCase()) ||
-      m.location.toLowerCase().includes(filterText.toLowerCase())
-    );
+    return () => controller.abort();
+  }, [currentProduct, filters]);
+
+  const currentRecords = useMemo(() => latestPerMarket(marketPrices), [marketPrices]);
+
+  const comparableRecords = useMemo(() => {
+    if (!filters.variety || !filters.grade) return [];
+    return currentRecords.filter((record) => !record.invalidRange && matchesSearch(record, filterText));
+  }, [currentRecords, filterText, filters.variety, filters.grade]);
+
+  const summary = useMemo(
+    () => calculatePriceSummary(comparableRecords),
+    [comparableRecords]
+  );
+
+  const visibleRecords = useMemo(() => {
+    let rows = currentRecords.filter((record) => matchesSearch(record, filterText));
 
     if (sortConfig) {
-      items.sort((a, b) => {
-        if (a[sortConfig.key] < b[sortConfig.key]) return sortConfig.direction === 'asc' ? -1 : 1;
-        if (a[sortConfig.key] > b[sortConfig.key]) return sortConfig.direction === 'asc' ? 1 : -1;
-        return 0;
+      rows = [...rows].sort((a, b) => {
+        const left = a[sortConfig.key];
+        const right = b[sortConfig.key];
+        const comparison = typeof left === 'number' && typeof right === 'number'
+          ? left - right
+          : String(left ?? '').localeCompare(String(right ?? ''));
+        return sortConfig.direction === 'asc' ? comparison : -comparison;
       });
     }
-    return items;
-  }, [marketPrices, filterText, sortConfig]);
+    return rows;
+  }, [currentRecords, filterText, sortConfig]);
 
-  const handleSort = (key: keyof MarketPrice) => {
-    let direction: 'asc' | 'desc' = 'asc';
-    if (sortConfig && sortConfig.key === key && sortConfig.direction === 'asc') {
-      direction = 'desc';
-    }
-    setSortConfig({ key, direction });
+  const updateFilter = (key: keyof MarketFilters, value: string) => {
+    setFilters((previous) => {
+      const next = { ...previous, [key]: value || undefined };
+      if (key === 'state') {
+        next.district = undefined;
+        next.market = undefined;
+      }
+      if (key === 'district') next.market = undefined;
+      return next;
+    });
   };
+
+  const handleSort = (key: SortKey) => {
+    setSortConfig((previous) => ({
+      key,
+      direction: previous?.key === key && previous.direction === 'asc' ? 'desc' : 'asc',
+    }));
+  };
+
+  const procurement = PROCUREMENT_REFERENCES.filter((reference) =>
+    currentProduct?.name === reference.commodity && filters.state === reference.state
+  );
+
+  const selectedDates = summary.dates.length > 0
+    ? summary.dates.join(', ')
+    : 'No valid dated records';
+
+  const FilterSelect = ({
+    label,
+    value,
+    options,
+    onChange,
+  }: {
+    label: keyof typeof pluralLabels;
+    value?: string;
+    options: string[];
+    onChange: (value: string) => void;
+  }) => (
+    <label className="flex min-w-0 flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+      {label}
+      <select
+        value={value || ''}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full min-w-0 rounded-xl border border-white/10 bg-slate-900 px-3 py-3 text-xs font-bold normal-case tracking-normal text-white outline-none focus:border-blue-500/50"
+      >
+        <option value="">All {pluralLabels[label]}</option>
+        {options.map((option) => <option key={option} value={option}>{option}</option>)}
+      </select>
+    </label>
+  );
 
   return (
     <div className="space-y-6 sm:space-y-8">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 sm:gap-8">
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
         <div className="space-y-2">
           <div className="flex items-center gap-3">
-            <div className="px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full text-[10px] font-black uppercase text-blue-500 tracking-widest">Live Mandi Data</div>
-            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
+            <div className="rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400">
+              Government Mandi Prices
+            </div>
+            <div className={`h-1.5 w-1.5 rounded-full ${loading ? 'animate-pulse bg-amber-400' : 'bg-emerald-500'}`}></div>
           </div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight leading-none">Mandi Rates Across India</h2>
-          <p className="text-slate-400 text-sm sm:text-base font-medium">Comparing prices for <span className="text-white font-bold">{currentProduct?.name}</span> in all States and Districts.</p>
+          <h2 className="text-3xl font-extrabold leading-none tracking-tight text-white sm:text-4xl">Mandi Rates Across India</h2>
+          <p className="text-sm font-medium text-slate-400 sm:text-base">
+            Official {currentProduct?.name} wholesale prices, shown per quintal and per kg.
+          </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-4 sm:w-auto w-full">
-          <div className="relative group sm:w-60">
-            <select
-              value={selectedProductId}
-              onChange={(e) => setSelectedProductId(e.target.value)}
-              className="appearance-none bg-slate-900 border border-white/10 text-white rounded-xl sm:rounded-2xl px-5 py-3.5 sm:py-4 pr-12 focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500/50 outline-none transition-all cursor-pointer font-bold w-full shadow-lg text-sm sm:text-base"
-            >
-              {PRODUCTS.map(p => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500 font-bold group-hover:text-blue-400 transition-colors">↓</div>
-          </div>
-          <div className="relative flex-1 sm:w-80">
-            <div className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500">🔍</div>
-            <input
-              type="text"
-              placeholder="Search by Mandi, State, or District..."
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              className="bg-slate-900 border border-white/10 text-white rounded-xl sm:rounded-2xl pl-12 pr-6 py-3.5 sm:py-4 focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500/50 outline-none w-full transition-all shadow-lg font-medium text-sm sm:text-base"
-            />
-          </div>
+        <div className="flex w-full flex-col gap-4 sm:w-auto sm:flex-row">
+          <select
+            aria-label="Select commodity"
+            value={selectedProductId}
+            onChange={(event) => {
+              setSelectedProductId(event.target.value);
+              setFilters({});
+              setFilterText('');
+            }}
+            className="w-full cursor-pointer appearance-none rounded-xl border border-white/10 bg-slate-900 px-5 py-3.5 font-bold text-white shadow-lg outline-none sm:w-60"
+          >
+            {PRODUCTS.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+          </select>
+          <input
+            type="search"
+            aria-label="Search displayed government records"
+            placeholder="Search mandi or location..."
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+            className="w-full rounded-xl border border-white/10 bg-slate-900 px-5 py-3.5 font-medium text-white shadow-lg outline-none focus:border-blue-500/50 sm:w-80"
+          />
         </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <FilterSelect label="State" value={filters.state} options={optionsFor(marketPrices, 'state')} onChange={(value) => updateFilter('state', value)} />
+        <FilterSelect label="District" value={filters.district} options={optionsFor(marketPrices, 'district')} onChange={(value) => updateFilter('district', value)} />
+        <FilterSelect label="Market" value={filters.market} options={optionsFor(marketPrices, 'market')} onChange={(value) => updateFilter('market', value)} />
+        <FilterSelect label="Variety" value={filters.variety} options={optionsFor(marketPrices, 'variety')} onChange={(value) => updateFilter('variety', value)} />
+        <FilterSelect label="Grade" value={filters.grade} options={optionsFor(marketPrices, 'grade')} onChange={(value) => updateFilter('grade', value)} />
       </div>
 
       {error && (
-        <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-amber-500 text-sm font-bold flex items-center gap-3">
-          <span>⚠️</span> {error}
+        <div role="status" className="rounded-2xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm font-bold text-amber-300">
+          {dataStatus === 'stale' ? 'Showing older government records; ' : ''}{error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6">
-        <StatCard label="Average Rate" value={stats.avg} unit={currentProduct?.unit} icon="📊" gradient="from-blue-600/30 via-blue-900/40 to-slate-900/60" accent="blue" />
-        <StatCard label="Highest Rate" value={stats.highest} unit={currentProduct?.unit} icon="🎯" gradient="from-emerald-600/30 via-emerald-900/40 to-slate-900/60" accent="green" />
-        <StatCard label="Lowest Rate" value={stats.lowest} unit={currentProduct?.unit} icon="📉" gradient="from-rose-600/30 via-rose-900/40 to-slate-900/60" accent="orange" />
-        <StatCard label="Difference" value={`${stats.volatility}%`} icon="🌊" gradient="from-purple-600/30 via-purple-900/40 to-slate-900/60" accent="purple" />
+      {procurement.length > 0 && (
+        <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-4 text-sm text-slate-200">
+          <strong className="text-emerald-300">Tamil Nadu paddy procurement reference · 2026-27:</strong>
+          {procurement.map((reference) => (
+            <span key={reference.grade} className="ml-3 inline-block">
+              {reference.grade}: {formatPrice(reference.pricePerQuintal)} per quintal
+            </span>
+          ))}
+          <span className="ml-2 text-xs text-slate-400">Reference only; not a mandi price.</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Average Modal Price" value={formatPrice(summary.average)} unit="per quintal" icon="📊" accent="blue" />
+        <StatCard label="Highest Modal Price" value={formatPrice(summary.highest)} unit="per quintal" icon="🎯" accent="green" />
+        <StatCard label="Lowest Modal Price" value={formatPrice(summary.lowest)} unit="per quintal" icon="📉" accent="orange" />
+        <StatCard label="Market Difference" value={summary.differencePercent === null ? '—' : `${summary.differencePercent.toFixed(1)}%`} icon="🌊" accent="purple" />
       </div>
 
-      <div className="glass-card rounded-2xl sm:rounded-[2.5rem] overflow-hidden shadow-2xl border border-white/5">
-        <div className="overflow-x-auto no-scrollbar max-h-[600px] overflow-y-auto">
-          <table className="w-full text-left min-w-[800px]">
+      <div className="text-xs font-medium text-slate-400">
+        {filters.variety && filters.grade
+          ? `Comparison uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records. Arrival dates: ${selectedDates}.`
+          : 'Select both a variety and grade to compare like-for-like prices.'}
+        {dataStatus && <span className="ml-2 text-slate-500">Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached successful response' : 'stale cached response'}.</span>}
+      </div>
+
+      <div className="overflow-hidden rounded-2xl border border-white/5 shadow-2xl sm:rounded-[2.5rem]">
+        <div className="max-h-[650px] overflow-auto">
+          <table className="hidden w-full min-w-[980px] text-left md:table">
             <thead className="sticky top-0 z-20 bg-[#0f172a]">
-              <tr className="text-slate-400 text-[10px] uppercase font-black tracking-[0.25em]">
-                <th className="px-6 sm:px-10 py-5 sm:py-7 cursor-pointer hover:text-white transition-colors" onClick={() => handleSort('marketName')}>Mandi Name</th>
-                <th className="px-6 sm:px-10 py-5 sm:py-7 cursor-pointer hover:text-white transition-colors" onClick={() => handleSort('location')}>District / State</th>
-                <th className="px-6 sm:px-10 py-5 sm:py-7 cursor-pointer hover:text-white transition-colors" onClick={() => handleSort('price')}>Price Today</th>
-                <th className="px-6 sm:px-10 py-5 sm:py-7 cursor-pointer hover:text-white transition-colors" onClick={() => handleSort('changePercent')}>vs average</th>
-                <th className="px-6 sm:px-10 py-5 sm:py-7 text-center">Market Pulse</th>
+              <tr className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">
+                <SortHeader label="Market" onClick={() => handleSort('market')} />
+                <SortHeader label="District / State" onClick={() => handleSort('district')} />
+                <SortHeader label="Variety / Grade" onClick={() => handleSort('variety')} />
+                <th className="px-5 py-5">Min · ₹/quintal</th>
+                <SortHeader label="Modal · ₹/quintal" onClick={() => handleSort('modalPrice')} />
+                <th className="px-5 py-5">Max · ₹/quintal</th>
+                <SortHeader label="Arrival date" onClick={() => handleSort('arrivalDate')} />
+                <th className="px-5 py-5">Seller note</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5 relative">
-              {loading && sortedAndFiltered.length === 0 ? (
-                Array.from({ length: 5 }).map((_, idx) => (
-                  <tr key={`skeleton-${idx}`} className="animate-pulse border-b border-white/5">
-                    <td className="px-6 sm:px-10 py-5 sm:py-6">
-                      <div className="h-5 bg-white/10 rounded-md w-32 mb-2"></div>
-                      <div className="h-3 bg-white/5 rounded-md w-24"></div>
-                    </td>
-                    <td className="px-6 sm:px-10 py-5 sm:py-6">
-                      <div className="h-4 bg-white/10 rounded-md w-28"></div>
-                    </td>
-                    <td className="px-6 sm:px-10 py-5 sm:py-6">
-                      <div className="h-6 bg-white/10 rounded-md w-24 mb-1"></div>
-                      <div className="h-3 bg-white/5 rounded-md w-16"></div>
-                    </td>
-                    <td className="px-6 sm:px-10 py-5 sm:py-6">
-                      <div className="h-6 bg-white/10 rounded-xl w-24"></div>
-                    </td>
-                    <td className="px-6 sm:px-10 py-5 sm:py-6 text-center">
-                      <div className="h-8 bg-white/10 rounded-2xl w-28 mx-auto"></div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                sortedAndFiltered.map((m, idx) => (
-                <tr key={idx} className="group hover:bg-white/10 transition-all duration-300">
-                  <td className="px-6 sm:px-10 py-5 sm:py-6">
-                    <div className="flex items-center gap-2">
-                      <div className="font-bold text-white text-base group-hover:translate-x-1 transition-transform">{m.marketName}</div>
-                      {m.isEstimated && (
-                        <span className="px-1.5 py-0.5 bg-amber-500/10 border border-amber-500/30 text-[8px] font-black text-amber-500 rounded uppercase tracking-tighter">Estimated</span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-slate-500 font-bold uppercase mt-1 tracking-wider opacity-60 group-hover:opacity-100 transition-opacity">Updated: {m.lastUpdate}</div>
-                  </td>
-                  <td className="px-6 sm:px-10 py-5 sm:py-6">
-                    <div className="text-slate-300 font-semibold">{m.location}</div>
-                  </td>
-                  <td className="px-6 sm:px-10 py-5 sm:py-6">
-                    <div className="text-white font-black text-lg sm:text-xl tracking-tight">₹{m.price.toLocaleString()}</div>
-                    <div className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">PER {currentProduct?.unit}</div>
-                  </td>
-                  <td className="px-6 sm:px-10 py-5 sm:py-6">
-                    <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl font-black text-sm ${m.changePercent >= 0 ? 'bg-rose-500/10 text-rose-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
-                      {m.changePercent >= 0 ? '▲ High' : '▼ Low'} {Math.abs(m.changePercent)}%
-                    </div>
-                  </td>
-                  <td className="px-6 sm:px-10 py-5 sm:py-6 text-center">
-                    <div className={`px-4 py-2 rounded-2xl text-[10px] font-black uppercase tracking-widest border transition-all ${m.changePercent <= 0
-                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400 group-hover:bg-emerald-500/20'
-                      : 'bg-rose-500/10 border-rose-500/20 text-rose-400 group-hover:bg-rose-500/20'
-                      }`}>
-                      {m.changePercent <= 0 ? 'Good to Buy' : 'High Sale'}
-                    </div>
-                  </td>
+            <tbody className="divide-y divide-white/5">
+              {visibleRecords.map((record, index) => (
+                <tr key={`${record.market}-${record.variety}-${record.grade}-${record.arrivalDate}-${index}`} className="bg-slate-950/30 hover:bg-white/5">
+                  <td className="px-5 py-5 font-bold text-white">{record.market}</td>
+                  <td className="px-5 py-5 text-slate-300">{record.district}, {record.state}</td>
+                  <td className="px-5 py-5 text-slate-300">{record.variety || '—'}<div className="text-xs text-slate-500">{record.grade || '—'}</div></td>
+                  <td className="px-5 py-5 text-slate-300">{formatPrice(record.minPrice)}<div className="text-xs text-slate-500">{formatPerKg(record.minPrice)}/kg</div></td>
+                  <td className="px-5 py-5 font-black text-white">{formatPrice(record.modalPrice)}<div className="text-xs font-medium text-slate-500">{formatPerKg(record.modalPrice)}/kg</div></td>
+                  <td className="px-5 py-5 text-slate-300">{formatPrice(record.maxPrice)}<div className="text-xs text-slate-500">{formatPerKg(record.maxPrice)}/kg</div></td>
+                  <td className="px-5 py-5 text-slate-300">{record.arrivalDate || 'Date not supplied'}</td>
+                  <td className="px-5 py-5 text-xs text-slate-400">{sellerNote(record, summary)}</td>
                 </tr>
-              ))
-              )}
+              ))}
             </tbody>
           </table>
-        </div>
-        {sortedAndFiltered.length === 0 && (
-          <div className="p-20 text-center text-slate-500 font-bold">
-            No mandis found in that location. Try searching for a State like "Punjab" or "Maharashtra".
+
+          <div className="divide-y divide-white/5 md:hidden">
+            {visibleRecords.map((record, index) => (
+              <article key={`${record.market}-${record.variety}-${record.grade}-${record.arrivalDate}-${index}`} className="space-y-4 bg-slate-950/30 p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-white">{record.market}</h3>
+                    <p className="text-xs text-slate-400">{record.district}, {record.state}</p>
+                  </div>
+                  <span className="rounded-lg bg-blue-500/10 px-2 py-1 text-[10px] font-bold text-blue-300">{record.arrivalDate || 'No date'}</span>
+                </div>
+                <p className="text-xs text-slate-300">Variety: {record.variety || '—'} · Grade: {record.grade || '—'}</p>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <PriceCell label="Min" value={record.minPrice} />
+                  <PriceCell label="Modal" value={record.modalPrice} />
+                  <PriceCell label="Max" value={record.maxPrice} />
+                </div>
+                <p className="text-xs text-slate-400">{sellerNote(record, summary)}</p>
+                {record.invalidRange && <p className="text-xs font-bold text-amber-300">Government values fail min ≤ modal ≤ max; excluded from comparisons.</p>}
+              </article>
+            ))}
           </div>
-        )}
-        <div className="px-6 sm:px-10 py-4 bg-white/5 border-t border-white/5 text-[10px] text-slate-500 font-medium">
-          Note: This list only shows Mandis that have reported sales to the Government (Agmarknet) in the last 24-48 hours. If your State is missing, it may be outside the current harvest or trading window.
+
+          {!loading && visibleRecords.length === 0 && (
+            <div className="p-10 text-center text-sm font-bold text-slate-400 sm:p-20">
+              {marketPrices.length === 0 ? 'No government data for these exact filters.' : 'No records match this search.'}
+            </div>
+          )}
+          {loading && visibleRecords.length === 0 && (
+            <div className="p-10 text-center text-sm font-bold text-slate-400">Loading official government records…</div>
+          )}
+        </div>
+        <div className="border-t border-white/5 bg-white/5 px-5 py-4 text-xs text-slate-400 sm:px-8">
+          Mandi wholesale prices from data.gov.in. Dates are the government arrival dates, not the fetch time. Invalid ranges are flagged and excluded from comparisons.
         </div>
       </div>
     </div>
   );
 };
 
-const StatCard: React.FC<{ label: string, value: string | number, unit?: string, icon: string, gradient: string, accent: 'blue' | 'green' | 'orange' | 'purple' }> = ({ label, value, unit, icon, gradient, accent }) => {
-  const accentColors = {
+const sellerNote = (record: GovernmentPrice, summary: ReturnType<typeof calculatePriceSummary>): string => {
+  if (record.invalidRange) return 'Range check failed; verify source record.';
+  const deviation = deviationFromAverage(record.modalPrice, summary);
+  if (deviation === null) return 'Not enough comparable data for advice.';
+  if (deviation < 0) return 'Below average: compare other markets before selling.';
+  if (deviation > 0) return 'Above comparison average; check current offers before selling.';
+  return 'At comparison average; check current offers before selling.';
+};
+
+const SortHeader: React.FC<{ label: string; onClick: () => void }> = ({ label, onClick }) => (
+  <th className="cursor-pointer px-5 py-5 hover:text-white" onClick={onClick}>{label}</th>
+);
+
+const PriceCell: React.FC<{ label: string; value: number | null }> = ({ label, value }) => (
+  <div className="rounded-xl bg-white/5 p-3">
+    <p className="text-[9px] font-black uppercase text-slate-500">{label}</p>
+    <p className="mt-1 font-bold text-white">{formatPrice(value)}</p>
+    <p className="text-[10px] text-slate-400">{formatPerKg(value)}/kg</p>
+  </div>
+);
+
+const StatCard: React.FC<{ label: string; value: string; unit?: string; icon: string; accent: 'blue' | 'green' | 'orange' | 'purple' }> = ({ label, value, unit, icon, accent }) => {
+  const accentClasses = {
     blue: 'text-blue-400 bg-blue-500/20',
     green: 'text-emerald-400 bg-emerald-500/20',
     orange: 'text-orange-400 bg-orange-500/20',
-    purple: 'text-purple-400 bg-purple-500/20'
+    purple: 'text-purple-400 bg-purple-500/20',
   };
-
   return (
-    <div className={`group relative p-6 sm:p-8 rounded-2xl sm:rounded-[2rem] bg-gradient-to-br ${gradient} border border-white/5 hover:border-white/15 transition-all duration-500 hover:-translate-y-1 sm:hover:-translate-y-2 overflow-hidden shadow-2xl`}>
-      <div className="absolute top-0 right-0 p-4 opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-500 pointer-events-none">
-        <div className="text-7xl sm:text-9xl rotate-12">{icon}</div>
+    <div className="relative overflow-hidden rounded-2xl border border-white/5 bg-gradient-to-br from-slate-800/80 to-slate-950/80 p-5 shadow-2xl sm:rounded-[2rem] sm:p-7">
+      <div className="flex items-center gap-3">
+        <div className={`flex h-9 w-9 items-center justify-center rounded-xl ${accentClasses[accent]}`}>{icon}</div>
+        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{label}</span>
       </div>
-      <div className="relative z-10 space-y-3 sm:space-y-4">
-        <div className="flex items-center gap-3">
-          <div className={`w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl flex items-center justify-center text-lg sm:text-xl shadow-lg border border-white/5 ${accentColors[accent]}`}>
-            {icon}
-          </div>
-          <span className="text-slate-400 text-[10px] sm:text-xs font-bold uppercase tracking-[0.15em]">{label}</span>
-        </div>
-        <div className="space-y-1">
-          <div className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            {typeof value === 'number' ? `₹${value.toLocaleString()}` : value}
-          </div>
-          {unit && (
-            <div className="text-[10px] sm:text-[12px] font-black text-slate-500 uppercase tracking-[0.1em] opacity-80">
-              PER {unit}
-            </div>
-          )}
-        </div>
-      </div>
-      <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-white/10 to-transparent"></div>
+      <div className="mt-4 text-2xl font-black tracking-tight text-white sm:text-3xl">{value}</div>
+      {unit && <div className="mt-1 text-[10px] font-bold uppercase tracking-widest text-slate-500">{unit}</div>}
     </div>
   );
 };

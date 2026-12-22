@@ -19,14 +19,6 @@ export default defineConfig(({ mode }) => {
             }
             return `${targetUrl.pathname}${targetUrl.search}`;
           }
-        },
-        '/api/groq': {
-          target: 'https://api.groq.com',
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api\/groq/, '/openai/v1'),
-          headers: {
-            Authorization: `Bearer ${env.GROQ_API_KEY || ''}`
-          }
         }
       }
     },

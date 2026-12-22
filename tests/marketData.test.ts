@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  calculateMonthlyAverages,
+  calculatePriceSummary,
+  calculateStockValue,
+  deviationFromAverage,
+  fetchAllPages,
+  filterExactRecords,
+  latestPerMarket,
+  parseDailyRecord,
+  parseHistoryRecord,
+  pricePerKg,
+} from '../services/marketData.ts';
+
+const record = (overrides: Record<string, unknown> = {}) => ({
+  state: 'Tamil Nadu',
+  district: 'Chennai',
+  market: 'Koyambedu',
+  commodity: 'Rice',
+  variety: 'B P T',
+  grade: 'FAQ',
+  arrival_date: '22/12/2026',
+  min_price: '2,500',
+  modal_price: '2,700',
+  max_price: '2,900',
+  ...overrides,
+});
+
+test('missing and zero modal prices are excluded', () => {
+  assert.equal(parseDailyRecord(record({ modal_price: '' })), null);
+  assert.equal(parseDailyRecord(record({ modal_price: 0 })), null);
+  assert.equal(parseDailyRecord(record({ modal_price: 'not a price' })), null);
+});
+
+test('empty data does not produce price statistics', () => {
+  const summary = calculatePriceSummary([]);
+  assert.equal(summary.average, null);
+  assert.equal(summary.highest, null);
+  assert.equal(summary.lowest, null);
+  assert.equal(summary.differencePercent, null);
+  assert.equal(summary.marketCount, 0);
+});
+
+test('history fields with official capitalization are normalized', () => {
+  const parsed = parseHistoryRecord({
+    State: 'Tamil Nadu',
+    District: 'Chennai',
+    Market: 'Chennai',
+    Commodity: 'Rice',
+    Variety: 'B P T',
+    Grade: 'FAQ',
+    Arrival_Date: '16/09/2010',
+    Min_Price: '2200',
+    Modal_Price: '2280',
+    Max_Price: '2350',
+  });
+  assert.equal(parsed?.modalPrice, 2280);
+  assert.equal(parsed?.arrivalDate, '16/09/2010');
+});
+
+test('five current API Rice rows preserve their official prices and dates', () => {
+  const rawRows = [
+    { state: 'Maharashtra', district: 'Mumbai', market: 'APMC Mumbai ', commodity: 'Rice', variety: 'Other', grade: 'Local', arrival_date: '22/12/2026', min_price: 3300, modal_price: 6650, max_price: 10000 },
+    { state: 'Karnataka', district: 'Koppal', market: 'Gangavathi APMC', commodity: 'Rice', variety: 'Broken Rice', grade: 'Local', arrival_date: '22/12/2026', min_price: 2110, modal_price: 2115, max_price: 2120 },
+    { state: 'Maharashtra', district: 'Palghar', market: 'APMC Palghar ', commodity: 'Rice', variety: '1009 Kar', grade: 'Local', arrival_date: '22/12/2026', min_price: 8550, modal_price: 8550, max_price: 8550 },
+    { state: 'West Bengal', district: 'Purba Bardhaman', market: 'Kalna APMC', commodity: 'Rice', variety: 'Other', grade: 'FAQ', arrival_date: '22/12/2026', min_price: 3550, modal_price: 3600, max_price: 3650 },
+    { state: 'West Bengal', district: 'Hooghly', market: 'Champadanga APMC', commodity: 'Rice', variety: 'Other', grade: 'FAQ', arrival_date: '22/12/2026', min_price: 3660, modal_price: 3660, max_price: 3680 },
+  ];
+
+  const displayedRows = rawRows.map((raw) => {
+    const parsed = parseDailyRecord(raw);
+    assert.ok(parsed);
+    return {
+      market: parsed.market,
+      variety: parsed.variety,
+      grade: parsed.grade,
+      min: parsed.minPrice,
+      modal: parsed.modalPrice,
+      max: parsed.maxPrice,
+      perKg: pricePerKg(parsed.modalPrice),
+      arrivalDate: parsed.arrivalDate,
+    };
+  });
+
+  assert.deepEqual(displayedRows, [
+    { market: 'APMC Mumbai', variety: 'Other', grade: 'Local', min: 3300, modal: 6650, max: 10000, perKg: 66.5, arrivalDate: '22/12/2026' },
+    { market: 'Gangavathi APMC', variety: 'Broken Rice', grade: 'Local', min: 2110, modal: 2115, max: 2120, perKg: 21.15, arrivalDate: '22/12/2026' },
+    { market: 'APMC Palghar', variety: '1009 Kar', grade: 'Local', min: 8550, modal: 8550, max: 8550, perKg: 85.5, arrivalDate: '22/12/2026' },
+    { market: 'Kalna APMC', variety: 'Other', grade: 'FAQ', min: 3550, modal: 3600, max: 3650, perKg: 36, arrivalDate: '22/12/2026' },
+    { market: 'Champadanga APMC', variety: 'Other', grade: 'FAQ', min: 3660, modal: 3660, max: 3680, perKg: 36.6, arrivalDate: '22/12/2026' },
+  ]);
+});
+
+test('invalid min, modal, max ordering is retained and flagged', () => {
+  const parsed = parseDailyRecord(record({ min_price: '2800' }));
+  assert.equal(parsed?.invalidRange, true);
+  assert.equal(calculatePriceSummary(parsed ? [parsed] : []).average, null);
+});
+
+test('one valid record has no misleading comparison', () => {
+  const parsed = parseDailyRecord(record())!;
+  const summary = calculatePriceSummary([parsed]);
+  assert.equal(summary.average, 2700);
+  assert.equal(summary.marketCount, 1);
+  assert.equal(summary.differencePercent, null);
+  assert.equal(deviationFromAverage(parsed.modalPrice, summary), null);
+});
+
+test('summary uses valid records and the requested comparison formulas', () => {
+  const first = parseDailyRecord(record({ modal_price: '2600', arrival_date: '21/12/2026' }))!;
+  const second = parseDailyRecord(record({
+    market: 'Other Market',
+    modal_price: '2800',
+    arrival_date: '22/12/2026',
+  }))!;
+  const summary = calculatePriceSummary([first, second]);
+  assert.equal(summary.average, 2700);
+  assert.equal(summary.highest, 2800);
+  assert.equal(summary.lowest, 2600);
+  assert.equal(summary.marketCount, 2);
+  assert.equal(summary.differencePercent, (200 / 2700) * 100);
+  assert.equal(deviationFromAverage(first.modalPrice, summary), (2600 - 2700) / 2700 * 100);
+});
+
+test('exact filters and latest-per-market comparisons retain the matching record', () => {
+  const older = parseDailyRecord(record({ arrival_date: '20/12/2026' }))!;
+  const newer = parseDailyRecord(record({ arrival_date: '22/12/2026' }))!;
+  const differentVariety = parseDailyRecord(record({ variety: 'Other' }))!;
+  const selected = filterExactRecords([older, newer, differentVariety], 'Rice', {
+    state: 'Tamil Nadu',
+    district: 'Chennai',
+    market: 'Koyambedu',
+    variety: 'B P T',
+    grade: 'FAQ',
+  });
+  assert.deepEqual(latestPerMarket(selected), [newer]);
+  assert.equal(filterExactRecords([newer], 'Paddy').length, 0);
+});
+
+test('monthly averages group by calendar month and count unique dates', () => {
+  const a = parseDailyRecord(record({ arrival_date: '01/01/2026', modal_price: '2600' }))!;
+  const b = parseDailyRecord(record({ market: 'Other Market', arrival_date: '01/01/2026', modal_price: '2800' }))!;
+  const c = parseDailyRecord(record({
+    arrival_date: '02/01/2026',
+    modal_price: '3000',
+    max_price: '3200',
+  }))!;
+  assert.deepEqual(calculateMonthlyAverages([a, b, c]), [
+    { month: '2026-01', average: 2800, daysOfData: 2 },
+  ]);
+});
+
+test('quintal-to-kg and quantity calculations use 100 kg per quintal', () => {
+  assert.equal(pricePerKg(2600), 26);
+  assert.equal(pricePerKg(null), null);
+  assert.equal(calculateStockValue(2600, 1, 'Quintal'), 2600);
+  assert.equal(calculateStockValue(2600, 100, 'Kg'), 2600);
+  assert.throws(() => calculateStockValue(2600, 0, 'Kg'), /positive number/);
+});
+
+test('pagination requests every offset and stops at the reported total', async () => {
+  const offsets: number[] = [];
+  const all = await fetchAllPages(async (offset, limit) => {
+    offsets.push(offset);
+    const records = offset === 0 ? ['a', 'b'] : offset === 2 ? ['c'] : [];
+    return { records, total: 3 };
+  }, 2);
+  assert.deepEqual(offsets, [0, 2]);
+  assert.deepEqual(all, ['a', 'b', 'c']);
+  await assert.rejects(
+    fetchAllPages(async () => ({ records: [], total: 1 })),
+    /empty page before its declared total/
+  );
+});
+
+test('API failures propagate instead of returning success-shaped fallback data', async () => {
+  await assert.rejects(
+    fetchAllPages(async () => {
+      throw new Error('Data.gov.in unavailable');
+    }),
+    /Data.gov.in unavailable/
+  );
+});
