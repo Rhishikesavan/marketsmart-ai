@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PRODUCTS } from '../constants';
+import { INDIAN_STATES_AND_UTS, PRODUCTS } from '../constants';
 import { PROCUREMENT_REFERENCES } from '../config/procurement';
 import {
   calculatePriceSummary,
@@ -13,7 +13,7 @@ import { fetchMandiPrices, MarketDataResult } from '../services/mandiService';
 
 type SortKey = 'market' | 'district' | 'variety' | 'grade' | 'modalPrice' | 'arrivalDate';
 type SortConfig = { key: SortKey; direction: 'asc' | 'desc' } | null;
-const ALL_TAMIL_NADU_GOODS = 'all-tamil-nadu';
+const ALL_GOODS_ID = 'all-goods';
 
 const pluralLabels = {
   State: 'states',
@@ -48,23 +48,44 @@ const MarketDashboard: React.FC = () => {
   const [dataStatus, setDataStatus] = useState<MarketDataResult['cache'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [availableDistricts, setAvailableDistricts] = useState<string[]>([]);
+  const [loadingDistricts, setLoadingDistricts] = useState(false);
+  const [districtError, setDistrictError] = useState<string | null>(null);
 
-  const allTamilNaduGoods = selectedProductId === ALL_TAMIL_NADU_GOODS;
+  const allGoodsSelected = selectedProductId === ALL_GOODS_ID;
   const currentProduct = PRODUCTS.find((product) => product.id === selectedProductId);
 
   useEffect(() => {
-    if (!currentProduct && !allTamilNaduGoods) return;
+    if (allGoodsSelected && !filters.state) {
+      setLoading(false);
+      setError(null);
+      setMarketPrices([]);
+      setDataStatus(null);
+      setAvailableDistricts([]);
+      setLoadingDistricts(false);
+      setDistrictError(null);
+      return;
+    }
+    if (!allGoodsSelected && !currentProduct) return;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setMarketPrices([]);
+    if (allGoodsSelected && !filters.district) {
+      setAvailableDistricts([]);
+      setLoadingDistricts(true);
+      setDistrictError(null);
+    }
 
-    const requestFilters = allTamilNaduGoods ? { ...filters, state: 'Tamil Nadu' } : filters;
-    fetchMandiPrices(currentProduct?.name, requestFilters, controller.signal)
+    fetchMandiPrices(allGoodsSelected ? undefined : currentProduct?.name, filters, controller.signal)
       .then((result) => {
         setMarketPrices(result.records);
         setDataStatus(result.cache);
         setError(result.error || null);
+        if (allGoodsSelected && !filters.district) {
+          setAvailableDistricts(optionsFor(result.records, 'district'));
+          setDistrictError(result.error || null);
+        }
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -72,20 +93,57 @@ const MarketDashboard: React.FC = () => {
         setError(`Could not load government prices. ${message}`);
         setMarketPrices([]);
         setDataStatus(null);
+        if (allGoodsSelected && !filters.district) {
+          setAvailableDistricts([]);
+          setDistrictError(`Could not load district options. ${message}`);
+        }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          if (allGoodsSelected && !filters.district) setLoadingDistricts(false);
+        }
       });
 
     return () => controller.abort();
-  }, [allTamilNaduGoods, currentProduct, filters]);
+  }, [allGoodsSelected, currentProduct, filters]);
+
+  useEffect(() => {
+    if (!filters.state || allGoodsSelected) {
+      if (allGoodsSelected) return;
+      setAvailableDistricts([]);
+      setLoadingDistricts(false);
+      setDistrictError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingDistricts(true);
+    setDistrictError(null);
+    fetchMandiPrices(undefined, { state: filters.state }, controller.signal)
+      .then((result) => {
+        setAvailableDistricts(optionsFor(result.records, 'district'));
+        setDistrictError(result.error || null);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Unknown Data.gov.in error';
+        setAvailableDistricts([]);
+        setDistrictError(`Could not load district options. ${message}`);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingDistricts(false);
+      });
+
+    return () => controller.abort();
+  }, [allGoodsSelected, filters.state]);
 
   const currentRecords = useMemo(() => latestPerMarket(marketPrices), [marketPrices]);
 
   const comparableRecords = useMemo(() => {
-    if (allTamilNaduGoods || !filters.variety || !filters.grade) return [];
+    if (allGoodsSelected || !filters.variety || !filters.grade) return [];
     return currentRecords.filter((record) => !record.invalidRange && matchesSearch(record, filterText));
-  }, [allTamilNaduGoods, currentRecords, filterText, filters.variety, filters.grade]);
+  }, [allGoodsSelected, currentRecords, filterText, filters.variety, filters.grade]);
 
   const summary = useMemo(
     () => calculatePriceSummary(comparableRecords),
@@ -107,6 +165,12 @@ const MarketDashboard: React.FC = () => {
     }
     return rows;
   }, [currentRecords, filterText, sortConfig]);
+
+  const stateOptions = [...new Set([...INDIAN_STATES_AND_UTS, ...optionsFor(marketPrices, 'state')])]
+    .sort((a, b) => a.localeCompare(b));
+  const districtOptions = filters.state
+    ? availableDistricts
+    : optionsFor(marketPrices, 'district');
 
   const updateFilter = (key: keyof MarketFilters, value: string) => {
     setFilters((previous) => {
@@ -173,11 +237,11 @@ const MarketDashboard: React.FC = () => {
             <div className={`h-1.5 w-1.5 rounded-full ${loading ? 'animate-pulse bg-amber-400' : 'bg-emerald-500'}`}></div>
           </div>
           <h2 className="text-3xl font-extrabold leading-none tracking-tight text-white sm:text-4xl">
-            {allTamilNaduGoods ? 'Tamil Nadu Mandi Rates · All Goods' : 'Mandi Rates Across India'}
+            {allGoodsSelected ? 'Mandi Rates · All Goods' : 'Mandi Rates Across India'}
           </h2>
           <p className="text-sm font-medium text-slate-400 sm:text-base">
-            {allTamilNaduGoods
-              ? 'All current commodities returned by the official Tamil Nadu mandi feed, shown per quintal and per kg.'
+            {allGoodsSelected
+              ? `All current official commodities${filters.state ? ` for ${filters.state}` : ''}, shown per quintal and per kg.`
               : `Official ${currentProduct?.name} wholesale prices, shown per quintal and per kg.`}
           </p>
         </div>
@@ -187,15 +251,14 @@ const MarketDashboard: React.FC = () => {
             aria-label="Select commodity"
             value={selectedProductId}
             onChange={(event) => {
-              const selected = event.target.value;
-              setSelectedProductId(selected);
-              setFilters(selected === ALL_TAMIL_NADU_GOODS ? { state: 'Tamil Nadu' } : {});
+              setSelectedProductId(event.target.value);
+              setFilters({});
               setFilterText('');
               setSortConfig(null);
             }}
             className="w-full cursor-pointer appearance-none rounded-xl border border-white/10 bg-slate-900 px-5 py-3.5 font-bold text-white shadow-lg outline-none sm:w-60"
           >
-            <option value={ALL_TAMIL_NADU_GOODS}>All Tamil Nadu goods</option>
+            <option value={ALL_GOODS_ID}>All goods (choose a state)</option>
             {PRODUCTS.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
           </select>
           <input
@@ -209,40 +272,29 @@ const MarketDashboard: React.FC = () => {
         </div>
       </div>
 
-      {!allTamilNaduGoods && (
-        <div className="flex flex-col items-start gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-bold text-emerald-200">Looking for Tamil Nadu mandis?</p>
-            <p className="mt-1 text-xs text-slate-400">Load all available commodities and then narrow by district or market.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedProductId(ALL_TAMIL_NADU_GOODS);
-              setFilters({ state: 'Tamil Nadu' });
-              setFilterText('');
-              setSortConfig(null);
-            }}
-            className="shrink-0 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-black text-white transition-colors hover:bg-emerald-500"
-          >
-            View all Tamil Nadu mandi prices
-          </button>
-        </div>
-      )}
-
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <FilterSelect
           label="State"
           value={filters.state}
-          options={optionsFor(marketPrices, 'state')}
+          options={stateOptions}
           onChange={(value) => updateFilter('state', value)}
-          disabled={allTamilNaduGoods}
         />
-        <FilterSelect label="District" value={filters.district} options={optionsFor(marketPrices, 'district')} onChange={(value) => updateFilter('district', value)} />
+        <FilterSelect
+          label="District"
+          value={filters.district}
+          options={districtOptions}
+          onChange={(value) => updateFilter('district', value)}
+          disabled={loadingDistricts}
+        />
         <FilterSelect label="Market" value={filters.market} options={optionsFor(marketPrices, 'market')} onChange={(value) => updateFilter('market', value)} />
         <FilterSelect label="Variety" value={filters.variety} options={optionsFor(marketPrices, 'variety')} onChange={(value) => updateFilter('variety', value)} />
         <FilterSelect label="Grade" value={filters.grade} options={optionsFor(marketPrices, 'grade')} onChange={(value) => updateFilter('grade', value)} />
       </div>
+
+      {allGoodsSelected && !filters.state && (
+        <p role="status" className="text-sm text-slate-400">Choose a state to load its official mandi prices for all available goods.</p>
+      )}
+      {districtError && <p role="status" className="text-sm text-amber-300">{districtError}</p>}
 
       {error && (
         <div role="status" className="rounded-2xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm font-bold text-amber-300">
@@ -270,7 +322,7 @@ const MarketDashboard: React.FC = () => {
       </div>
 
       <div className="text-xs font-medium text-slate-400">
-        {allTamilNaduGoods
+        {allGoodsSelected
           ? 'All returned goods are listed; comparisons are disabled across different commodities.'
           : filters.variety && filters.grade
           ? `Comparison uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records. Arrival dates: ${selectedDates}.`

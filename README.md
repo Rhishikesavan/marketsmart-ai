@@ -13,6 +13,8 @@ MarketSmart AI helps Indian farmers compare official mandi prices. Prices come f
 - Missing data stays missing. When an API request fails, a previously cached government record may be shown with its original arrival date and a stale-data notice.
 - Comparisons require a selected variety and grade. Averages and market differences are calculated only from valid records matching the selected filters.
 - Historical monthly averages use valid records grouped by year and month, and report distinct arrival dates.
+- State and union-territory choices are available in the shared filters. District choices are loaded from current official mandi records for the selected state across commodities.
+- The dashboard's all-goods view requires a selected state. The chat uses the same state and district options and can discuss up to 20 loaded official price records at a time.
 - Tamil Nadu's 2026-27 paddy procurement reference is in `config/procurement.ts`; it is not applied to rice.
 
 The data.gov.in API key is only used by the server-side Vercel function or the Vite development proxy. Never use a `VITE_` prefix for the key.
@@ -42,4 +44,4 @@ The MarketSmart chat uses Groq through a server-side API route. Keep `GROQ_API_K
 
 ## Deploy to Vercel
 
-Import the repository as a Vite project and set `DATAGOV_API_KEY` in Vercel's server-side Environment Variables for the environments you use. Redeploy after changing the key. Do not put the key in client-side `VITE_` variables.
+Import the repository as a Vite project and set both `DATAGOV_API_KEY` and `GROQ_API_KEY` in Vercel's server-side Environment Variables for the environments you use. Redeploy after changing either key. Do not put either key in client-side `VITE_` variables.

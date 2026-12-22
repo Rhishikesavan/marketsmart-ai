@@ -1,5 +1,5 @@
-import React, { FormEvent, useRef, useState } from 'react';
-import { PRODUCTS } from '../constants';
+import React, { FormEvent, useEffect, useRef, useState } from 'react';
+import { INDIAN_STATES_AND_UTS, PRODUCTS } from '../constants';
 import { fetchMandiPrices } from '../services/mandiService';
 import { GovernmentPrice, latestPerMarket, MarketFilters } from '../services/marketData';
 
@@ -15,8 +15,12 @@ type ChatMarketRecord = Pick<
 >;
 
 const Chatbot: React.FC = () => {
-  const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
+  const [selectedCommodity, setSelectedCommodity] = useState(PRODUCTS[0].name);
   const [filters, setFilters] = useState<MarketFilters>({});
+  const [availableDistricts, setAvailableDistricts] = useState<string[]>([]);
+  const [availableCommodities, setAvailableCommodities] = useState<string[]>([]);
+  const [loadingDistricts, setLoadingDistricts] = useState(false);
+  const [districtError, setDistrictError] = useState<string | null>(null);
   const [marketRecords, setMarketRecords] = useState<ChatMarketRecord[]>([]);
   const [marketDataStatus, setMarketDataStatus] = useState<'live' | 'cached' | 'stale' | null>(null);
   const [loadingPrices, setLoadingPrices] = useState(false);
@@ -27,10 +31,51 @@ const Chatbot: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const priceControllerRef = useRef<AbortController | null>(null);
-  const product = PRODUCTS.find((item) => item.id === selectedProductId);
+  const commodityOptions = [...new Set([...PRODUCTS.map((item) => item.name), ...availableCommodities])]
+    .sort((a, b) => a.localeCompare(b));
+
+  useEffect(() => {
+    if (!filters.state) {
+      setAvailableDistricts([]);
+      setAvailableCommodities([]);
+      setLoadingDistricts(false);
+      setDistrictError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setAvailableDistricts([]);
+    setLoadingDistricts(true);
+    setDistrictError(null);
+    fetchMandiPrices(undefined, { state: filters.state }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const districts = [...new Set(result.records.map((record) => record.district).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b));
+        const commodities = [...new Set(result.records.map((record) => record.commodity).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b));
+        setAvailableDistricts(districts);
+        setAvailableCommodities(commodities);
+        setDistrictError(result.error || (districts.length === 0 ? `No districts with current records were found for ${filters.state}.` : null));
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Unknown Data.gov.in error';
+        setDistrictError(`Could not load district options. ${message}`);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingDistricts(false);
+      });
+
+    return () => controller.abort();
+  }, [filters.state]);
 
   const loadOfficialPrices = async () => {
-    if (!product || loadingPrices) return;
+    if (!selectedCommodity || loadingPrices) return;
+    if (!filters.state) {
+      setPriceError('Choose a state before loading official prices.');
+      return;
+    }
     const controller = new AbortController();
     priceControllerRef.current = controller;
     setLoadingPrices(true);
@@ -40,7 +85,7 @@ const Chatbot: React.FC = () => {
 
     try {
       const result = await fetchMandiPrices(
-        product.name,
+        selectedCommodity,
         {
           state: filters.state?.trim() || undefined,
           district: filters.district?.trim() || undefined,
@@ -121,9 +166,9 @@ const Chatbot: React.FC = () => {
         <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
           Commodity
           <select
-            value={selectedProductId}
+            value={selectedCommodity}
             onChange={(event) => {
-              setSelectedProductId(event.target.value);
+              setSelectedCommodity(event.target.value);
               setMarketRecords([]);
               setMarketDataStatus(null);
               setPriceError(null);
@@ -131,31 +176,50 @@ const Chatbot: React.FC = () => {
             disabled={loadingPrices}
             className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white"
           >
-            {PRODUCTS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {commodityOptions.map((commodity) => <option key={commodity} value={commodity}>{commodity}</option>)}
           </select>
         </label>
-        {(['state', 'district'] as const).map((key) => (
-          <label key={key} className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
-            {key} filter · optional
-            <input
-              value={filters[key] || ''}
-              onChange={(event) => {
-                setFilters((previous) => ({ ...previous, [key]: event.target.value || undefined }));
-                setMarketRecords([]);
-                setMarketDataStatus(null);
-                setPriceError(null);
-              }}
-              disabled={loadingPrices}
-              placeholder={key === 'state' ? 'e.g. Tamil Nadu' : 'e.g. Villupuram'}
-              className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white placeholder:text-slate-600"
-            />
-          </label>
-        ))}
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          State
+          <select
+            value={filters.state || ''}
+            onChange={(event) => {
+              setFilters({ state: event.target.value || undefined });
+              setAvailableCommodities([]);
+              setMarketRecords([]);
+              setMarketDataStatus(null);
+              setPriceError(null);
+            }}
+            disabled={loadingPrices}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white"
+          >
+            <option value="">Choose a state / UT</option>
+            {INDIAN_STATES_AND_UTS.map((state) => <option key={state} value={state}>{state}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          District · optional
+          <select
+            value={filters.district || ''}
+            onChange={(event) => {
+              setFilters((previous) => ({ ...previous, district: event.target.value || undefined }));
+              setMarketRecords([]);
+              setMarketDataStatus(null);
+              setPriceError(null);
+            }}
+            disabled={!filters.state || loadingDistricts || loadingPrices}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 text-xs font-bold normal-case tracking-normal text-white disabled:opacity-50"
+          >
+            <option value="">{loadingDistricts ? 'Loading districts…' : 'All districts'}</option>
+            {availableDistricts.map((district) => <option key={district} value={district}>{district}</option>)}
+          </select>
+        </label>
+        {districtError && <p role="status" className="text-xs text-amber-300 sm:col-span-2">{districtError}</p>}
         <div className="flex items-end">
           <button
             type="button"
             onClick={loadOfficialPrices}
-            disabled={loadingPrices || !product}
+            disabled={loadingPrices || loadingDistricts || !selectedCommodity || !filters.state}
             className="w-full rounded-xl bg-emerald-700 px-4 py-3 text-xs font-black text-white transition-colors hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loadingPrices ? 'Loading official prices…' : 'Load official prices'}
