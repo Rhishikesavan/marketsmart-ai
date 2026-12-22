@@ -104,10 +104,10 @@ const exactValue = (value: string): string => value.trim().toLocaleLowerCase('en
 
 export const filterExactRecords = (
   records: GovernmentPrice[],
-  commodity: string,
+  commodity: string | undefined,
   filters: MarketFilters = {}
 ): GovernmentPrice[] => records.filter((record) =>
-  exactValue(record.commodity) === exactValue(commodity) &&
+  (!commodity || exactValue(record.commodity) === exactValue(commodity)) &&
   (!filters.state || exactValue(record.state) === exactValue(filters.state)) &&
   (!filters.district || exactValue(record.district) === exactValue(filters.district)) &&
   (!filters.market || exactValue(record.market) === exactValue(filters.market)) &&

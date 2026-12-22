@@ -24,6 +24,7 @@ Prerequisite: Node.js 24.
 1. Copy `.env.example` to `.env.local` and add a data.gov.in API key:
    ```env
    DATAGOV_API_KEY=your_data_gov_key
+   GROQ_API_KEY=your_groq_key
    ```
 2. Install dependencies and start Vite:
    ```bash
@@ -34,6 +35,8 @@ Prerequisite: Node.js 24.
    ```bash
    npm test
    ```
+
+The MarketSmart chat uses Groq through a server-side API route. Keep `GROQ_API_KEY` server-side; it is never embedded in the browser bundle. For Vercel, configure both `DATAGOV_API_KEY` and `GROQ_API_KEY` as server-side environment variables and redeploy after changing them.
 
 `.env` and `.env.local` are ignored by Git. Do not commit API keys.
 

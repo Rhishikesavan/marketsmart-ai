@@ -13,6 +13,7 @@ import { fetchMandiPrices, MarketDataResult } from '../services/mandiService';
 
 type SortKey = 'market' | 'district' | 'variety' | 'grade' | 'modalPrice' | 'arrivalDate';
 type SortConfig = { key: SortKey; direction: 'asc' | 'desc' } | null;
+const ALL_TAMIL_NADU_GOODS = 'all-tamil-nadu';
 
 const pluralLabels = {
   State: 'states',
@@ -35,7 +36,7 @@ const optionsFor = (records: GovernmentPrice[], key: keyof MarketFilters): strin
     .sort((a, b) => a.localeCompare(b));
 
 const matchesSearch = (record: GovernmentPrice, query: string): boolean =>
-  [record.market, record.district, record.state, record.variety, record.grade]
+  [record.market, record.district, record.state, record.commodity, record.variety, record.grade]
     .some((value) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
 const MarketDashboard: React.FC = () => {
@@ -48,16 +49,18 @@ const MarketDashboard: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const allTamilNaduGoods = selectedProductId === ALL_TAMIL_NADU_GOODS;
   const currentProduct = PRODUCTS.find((product) => product.id === selectedProductId);
 
   useEffect(() => {
-    if (!currentProduct) return;
+    if (!currentProduct && !allTamilNaduGoods) return;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setMarketPrices([]);
 
-    fetchMandiPrices(currentProduct.name, filters, controller.signal)
+    const requestFilters = allTamilNaduGoods ? { ...filters, state: 'Tamil Nadu' } : filters;
+    fetchMandiPrices(currentProduct?.name, requestFilters, controller.signal)
       .then((result) => {
         setMarketPrices(result.records);
         setDataStatus(result.cache);
@@ -75,14 +78,14 @@ const MarketDashboard: React.FC = () => {
       });
 
     return () => controller.abort();
-  }, [currentProduct, filters]);
+  }, [allTamilNaduGoods, currentProduct, filters]);
 
   const currentRecords = useMemo(() => latestPerMarket(marketPrices), [marketPrices]);
 
   const comparableRecords = useMemo(() => {
-    if (!filters.variety || !filters.grade) return [];
+    if (allTamilNaduGoods || !filters.variety || !filters.grade) return [];
     return currentRecords.filter((record) => !record.invalidRange && matchesSearch(record, filterText));
-  }, [currentRecords, filterText, filters.variety, filters.grade]);
+  }, [allTamilNaduGoods, currentRecords, filterText, filters.variety, filters.grade]);
 
   const summary = useMemo(
     () => calculatePriceSummary(comparableRecords),
@@ -137,17 +140,20 @@ const MarketDashboard: React.FC = () => {
     value,
     options,
     onChange,
+    disabled = false,
   }: {
     label: keyof typeof pluralLabels;
     value?: string;
     options: string[];
     onChange: (value: string) => void;
+    disabled?: boolean;
   }) => (
     <label className="flex min-w-0 flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
       {label}
       <select
         value={value || ''}
         onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
         className="w-full min-w-0 rounded-xl border border-white/10 bg-slate-900 px-3 py-3 text-xs font-bold normal-case tracking-normal text-white outline-none focus:border-blue-500/50"
       >
         <option value="">All {pluralLabels[label]}</option>
@@ -166,9 +172,13 @@ const MarketDashboard: React.FC = () => {
             </div>
             <div className={`h-1.5 w-1.5 rounded-full ${loading ? 'animate-pulse bg-amber-400' : 'bg-emerald-500'}`}></div>
           </div>
-          <h2 className="text-3xl font-extrabold leading-none tracking-tight text-white sm:text-4xl">Mandi Rates Across India</h2>
+          <h2 className="text-3xl font-extrabold leading-none tracking-tight text-white sm:text-4xl">
+            {allTamilNaduGoods ? 'Tamil Nadu Mandi Rates · All Goods' : 'Mandi Rates Across India'}
+          </h2>
           <p className="text-sm font-medium text-slate-400 sm:text-base">
-            Official {currentProduct?.name} wholesale prices, shown per quintal and per kg.
+            {allTamilNaduGoods
+              ? 'All current commodities returned by the official Tamil Nadu mandi feed, shown per quintal and per kg.'
+              : `Official ${currentProduct?.name} wholesale prices, shown per quintal and per kg.`}
           </p>
         </div>
 
@@ -177,12 +187,15 @@ const MarketDashboard: React.FC = () => {
             aria-label="Select commodity"
             value={selectedProductId}
             onChange={(event) => {
-              setSelectedProductId(event.target.value);
-              setFilters({});
+              const selected = event.target.value;
+              setSelectedProductId(selected);
+              setFilters(selected === ALL_TAMIL_NADU_GOODS ? { state: 'Tamil Nadu' } : {});
               setFilterText('');
+              setSortConfig(null);
             }}
             className="w-full cursor-pointer appearance-none rounded-xl border border-white/10 bg-slate-900 px-5 py-3.5 font-bold text-white shadow-lg outline-none sm:w-60"
           >
+            <option value={ALL_TAMIL_NADU_GOODS}>All Tamil Nadu goods</option>
             {PRODUCTS.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
           </select>
           <input
@@ -196,8 +209,35 @@ const MarketDashboard: React.FC = () => {
         </div>
       </div>
 
+      {!allTamilNaduGoods && (
+        <div className="flex flex-col items-start gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-bold text-emerald-200">Looking for Tamil Nadu mandis?</p>
+            <p className="mt-1 text-xs text-slate-400">Load all available commodities and then narrow by district or market.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedProductId(ALL_TAMIL_NADU_GOODS);
+              setFilters({ state: 'Tamil Nadu' });
+              setFilterText('');
+              setSortConfig(null);
+            }}
+            className="shrink-0 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-black text-white transition-colors hover:bg-emerald-500"
+          >
+            View all Tamil Nadu mandi prices
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <FilterSelect label="State" value={filters.state} options={optionsFor(marketPrices, 'state')} onChange={(value) => updateFilter('state', value)} />
+        <FilterSelect
+          label="State"
+          value={filters.state}
+          options={optionsFor(marketPrices, 'state')}
+          onChange={(value) => updateFilter('state', value)}
+          disabled={allTamilNaduGoods}
+        />
         <FilterSelect label="District" value={filters.district} options={optionsFor(marketPrices, 'district')} onChange={(value) => updateFilter('district', value)} />
         <FilterSelect label="Market" value={filters.market} options={optionsFor(marketPrices, 'market')} onChange={(value) => updateFilter('market', value)} />
         <FilterSelect label="Variety" value={filters.variety} options={optionsFor(marketPrices, 'variety')} onChange={(value) => updateFilter('variety', value)} />
@@ -230,7 +270,9 @@ const MarketDashboard: React.FC = () => {
       </div>
 
       <div className="text-xs font-medium text-slate-400">
-        {filters.variety && filters.grade
+        {allTamilNaduGoods
+          ? 'All returned goods are listed; comparisons are disabled across different commodities.'
+          : filters.variety && filters.grade
           ? `Comparison uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records. Arrival dates: ${selectedDates}.`
           : 'Select both a variety and grade to compare like-for-like prices.'}
         {dataStatus && <span className="ml-2 text-slate-500">Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached successful response' : 'stale cached response'}.</span>}
@@ -243,7 +285,7 @@ const MarketDashboard: React.FC = () => {
               <tr className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">
                 <SortHeader label="Market" onClick={() => handleSort('market')} />
                 <SortHeader label="District / State" onClick={() => handleSort('district')} />
-                <SortHeader label="Variety / Grade" onClick={() => handleSort('variety')} />
+                <SortHeader label="Commodity / Variety / Grade" onClick={() => handleSort('variety')} />
                 <th className="px-5 py-5">Min · ₹/quintal</th>
                 <SortHeader label="Modal · ₹/quintal" onClick={() => handleSort('modalPrice')} />
                 <th className="px-5 py-5">Max · ₹/quintal</th>
@@ -256,7 +298,7 @@ const MarketDashboard: React.FC = () => {
                 <tr key={`${record.market}-${record.variety}-${record.grade}-${record.arrivalDate}-${index}`} className="bg-slate-950/30 hover:bg-white/5">
                   <td className="px-5 py-5 font-bold text-white">{record.market}</td>
                   <td className="px-5 py-5 text-slate-300">{record.district}, {record.state}</td>
-                  <td className="px-5 py-5 text-slate-300">{record.variety || '—'}<div className="text-xs text-slate-500">{record.grade || '—'}</div></td>
+                  <td className="px-5 py-5 text-slate-300">{record.commodity}<div className="text-xs">{record.variety || '—'}</div><div className="text-xs text-slate-500">{record.grade || '—'}</div></td>
                   <td className="px-5 py-5 text-slate-300">{formatPrice(record.minPrice)}<div className="text-xs text-slate-500">{formatPerKg(record.minPrice)}/kg</div></td>
                   <td className="px-5 py-5 font-black text-white">{formatPrice(record.modalPrice)}<div className="text-xs font-medium text-slate-500">{formatPerKg(record.modalPrice)}/kg</div></td>
                   <td className="px-5 py-5 text-slate-300">{formatPrice(record.maxPrice)}<div className="text-xs text-slate-500">{formatPerKg(record.maxPrice)}/kg</div></td>
@@ -277,7 +319,7 @@ const MarketDashboard: React.FC = () => {
                   </div>
                   <span className="rounded-lg bg-blue-500/10 px-2 py-1 text-[10px] font-bold text-blue-300">{record.arrivalDate || 'No date'}</span>
                 </div>
-                <p className="text-xs text-slate-300">Variety: {record.variety || '—'} · Grade: {record.grade || '—'}</p>
+                <p className="text-xs text-slate-300">Commodity: {record.commodity} · Variety: {record.variety || '—'} · Grade: {record.grade || '—'}</p>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <PriceCell label="Min" value={record.minPrice} />
                   <PriceCell label="Modal" value={record.modalPrice} />

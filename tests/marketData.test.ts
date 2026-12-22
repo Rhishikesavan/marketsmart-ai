@@ -12,6 +12,7 @@ import {
   parseHistoryRecord,
   pricePerKg,
 } from '../services/marketData.ts';
+import { fetchMandiPrices } from '../services/mandiService.ts';
 
 const record = (overrides: Record<string, unknown> = {}) => ({
   state: 'Tamil Nadu',
@@ -172,6 +173,43 @@ test('pagination requests every offset and stops at the reported total', async (
     fetchAllPages(async () => ({ records: [], total: 1 })),
     /empty page before its declared total/
   );
+});
+
+test('Tamil Nadu all-goods query omits commodity filtering and retries rate limits', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const urls: URL[] = [];
+  let calls = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => null, setItem: () => undefined },
+  });
+  globalThis.fetch = async (input) => {
+    calls += 1;
+    urls.push(new URL(String(input), 'http://localhost'));
+    if (calls === 1) {
+      return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '0' } });
+    }
+    return Response.json({
+      total: 2,
+      records: [
+        { state: 'Tamil Nadu', district: 'Villupuram', market: 'Villupuram RM', commodity: 'Paddy(Common)', arrival_date: '22/12/2026', min_price: 2000, modal_price: 2200, max_price: 2400 },
+        { state: 'Tamil Nadu', district: 'Madurai', market: 'Madurai', commodity: 'Rice', arrival_date: '22/12/2026', min_price: 2500, modal_price: 2700, max_price: 2900 },
+      ],
+    });
+  };
+
+  try {
+    const result = await fetchMandiPrices(undefined, { state: 'Tamil Nadu' });
+    assert.deepEqual(result.records.map((record) => record.commodity), ['Paddy(Common)', 'Rice']);
+    assert.equal(urls[0].searchParams.get('filters[state]'), 'Tamil Nadu');
+    assert.equal(urls[0].searchParams.has('filters[commodity]'), false);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
 });
 
 test('API failures propagate instead of returning success-shaped fallback data', async () => {

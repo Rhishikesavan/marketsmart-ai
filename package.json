@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/marketData.test.ts"
+    "test": "node --test tests/marketData.test.ts tests/chatApi.test.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

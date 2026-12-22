@@ -3,8 +3,9 @@ import React, { useState } from 'react';
 import MarketDashboard from './components/MarketDashboard';
 import PriceCalculator from './components/PriceCalculator';
 import TrendsDashboard from './components/TrendsDashboard';
+import Chatbot from './components/Chatbot';
 
-type Tab = 'dashboard' | 'ai-insights' | 'analytics';
+type Tab = 'dashboard' | 'ai-insights' | 'analytics' | 'chatbot';
 
 const Logo = () => (
   <div className="relative w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center group-hover:scale-110 transition-transform duration-500">
@@ -82,6 +83,13 @@ const App: React.FC = () => {
               fullLabel="Price Trends"
               icon="📊"
             />
+            <NavButton
+              active={activeTab === 'chatbot'}
+              onClick={() => setActiveTab('chatbot')}
+              label="Ask"
+              fullLabel="Ask MarketSmart"
+              icon="💬"
+            />
           </nav>
 
           <div className="flex items-center shrink-0">
@@ -99,6 +107,7 @@ const App: React.FC = () => {
           {activeTab === 'dashboard' && <MarketDashboard />}
           {activeTab === 'ai-insights' && <PriceCalculator />}
           {activeTab === 'analytics' && <TrendsDashboard />}
+          {activeTab === 'chatbot' && <Chatbot />}
         </div>
       </main>
 

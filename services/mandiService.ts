@@ -1,18 +1,17 @@
 import {
-  ApiPage,
   filterExactRecords,
   fetchAllPages,
-  GovernmentPrice,
-  MarketFilters,
   parseDailyRecord,
   parseHistoryRecord,
-} from './marketData';
+} from './marketData.ts';
+import type { ApiPage, GovernmentPrice, MarketFilters } from './marketData.ts';
 
 const DAILY_RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
 const HISTORY_RESOURCE_ID = '35985678-0d79-46b4-9ed6-6f13308a1d24';
 const CACHE_TTL = 30 * 60 * 1000;
 const PAGE_SIZE = 500;
 const REQUEST_TIMEOUT_MS = 20_000;
+const MAX_RATE_LIMIT_RETRIES = 3;
 
 export interface MarketDataResult {
   records: GovernmentPrice[];
@@ -27,7 +26,7 @@ interface CachedResult {
 
 type Resource = 'daily' | 'history';
 
-const cacheKey = (resource: Resource, commodity: string, filters: MarketFilters): string =>
+const cacheKey = (resource: Resource, commodity: string | undefined, filters: MarketFilters): string =>
   `government_prices_${resource}_${JSON.stringify({ commodity, filters })}`;
 
 const readCache = (key: string): CachedResult | null => {
@@ -70,7 +69,7 @@ const historyApiFilterNames: Record<keyof MarketFilters, string> = {
 const loadAllRecords = async (
   resource: Resource,
   resourceId: string,
-  commodity: string,
+  commodity: string | undefined,
   filters: MarketFilters,
   signal?: AbortSignal
 ): Promise<GovernmentPrice[]> => {
@@ -95,9 +94,26 @@ const loadAllRecords = async (
     if (resource === 'history') query.set('sort[Arrival_Date]', 'desc');
     for (const [key, value] of entries) query.set(key, value);
 
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await fetch(`/api/data-gov/${resourceId}?${query.toString()}`, { signal: requestSignal });
+    let response: Response | undefined;
+    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      response = await fetch(`/api/data-gov/${resourceId}?${query.toString()}`, { signal: requestSignal });
+      if (response.status !== 429 || attempt === MAX_RATE_LIMIT_RETRIES) break;
+
+      const retryAfter = response.headers.get('Retry-After');
+      const retrySeconds = retryAfter === null ? Number.NaN : Number(retryAfter);
+      const retryDate = retryAfter === null ? Number.NaN : Date.parse(retryAfter);
+      const delayMs = Number.isFinite(retrySeconds)
+        ? Math.max(1000, Math.min(retrySeconds * 1000, 30_000))
+        : Number.isFinite(retryDate)
+          ? Math.max(1000, Math.min(retryDate - Date.now(), 30_000))
+          : Math.min(1000 * (2 ** attempt), 8000);
+      await response.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
+    if (!response) throw new Error(`Data.gov.in ${resource} request did not return a response`);
     if (!response.ok) {
       const message = await response.text();
       throw new Error(`Data.gov.in ${resource} request failed (${response.status}): ${message}`);
@@ -122,7 +138,7 @@ const loadAllRecords = async (
 const loadWithCache = async (
   resource: Resource,
   resourceId: string,
-  commodity: string,
+  commodity: string | undefined,
   filters: MarketFilters,
   signal?: AbortSignal
 ): Promise<MarketDataResult> => {
@@ -149,7 +165,7 @@ const loadWithCache = async (
 };
 
 export const fetchMandiPrices = (
-  commodity: string,
+  commodity: string | undefined,
   filters: MarketFilters = {},
   signal?: AbortSignal
 ): Promise<MarketDataResult> =>
