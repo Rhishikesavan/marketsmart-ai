@@ -114,7 +114,10 @@ test('chat API fetches official prices for natural-language mandi questions', as
       messages: [{ role: 'user', content: 'What is the onion price in Salem, Tamil Nadu?' }],
     }));
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { reply: 'The latest Salem price is ₹2,200 per quintal.' });
+    const result = await response.json();
+    assert.match(result.reply, /Official Data.gov.in prices/);
+    assert.match(result.reply, /modal ₹2,200, max/);
+    assert.match(result.reply, /The latest Salem price is ₹2,200 per quintal\./);
     assert.equal(calls.length, 3);
     assert.equal(calls[0].authorization, 'Bearer test-key');
     assert.equal(calls[1].url.includes('api.data.gov.in'), true);
@@ -125,8 +128,226 @@ test('chat API fetches official prices for natural-language mandi questions', as
     assert.equal(dataUrl.searchParams.get('filters[district]'), 'Salem');
     assert.equal(calls[2].authorization, 'Bearer test-key');
     const answerMessages = calls[2].body?.messages as Array<{ content: string }>;
-    assert.match(answerMessages[0].content, /Salem RM/);
+    assert.match(answerMessages[0].content, /server-generated official price list/i);
+    assert.doesNotMatch(answerMessages[0].content, /Salem RM/);
     assert.doesNotMatch(JSON.stringify(answerMessages), /data-test-key/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API falls back to same-state prices when the requested district has no records', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const dataQueries: URL[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'price_lookup',
+                    commodity: 'Onion',
+                    state: 'Tamil Nadu',
+                    districts: ['Coimbatore'],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'Use these as a statewide reference.' } }] });
+    }
+
+    const query = new URL(url);
+    dataQueries.push(query);
+    if (query.searchParams.has('filters[district]')) return Response.json({ total: 0, records: [] });
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Tamil Nadu',
+        district: 'Salem',
+        market: 'Salem RM',
+        commodity: 'Onion',
+        variety: 'Local',
+        grade: 'FAQ',
+        arrival_date: '22/12/2026',
+        min_price: '1800',
+        modal_price: '2000',
+        max_price: '2200',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the onion price in Coimbatore, Tamil Nadu?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /not prices for the requested district/);
+    assert.match(result.reply, /Salem, Tamil Nadu/);
+    assert.match(result.reply, /modal ₹2,000, max/);
+    assert.equal(dataQueries.length, 2);
+    assert.equal(dataQueries[0].searchParams.get('filters[district]'), 'Coimbatore');
+    assert.equal(dataQueries[1].searchParams.has('filters[district]'), false);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API shows a clearly labeled paddy benchmark when Rice is unavailable in Tamil Nadu', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const dataQueries: URL[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'price_lookup',
+                    commodity: 'Rice',
+                    state: 'Tamil Nadu',
+                    districts: ['Coimbatore'],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'Use this paddy benchmark cautiously.' } }] });
+    }
+
+    const query = new URL(url);
+    dataQueries.push(query);
+    const queriedCommodity = query.searchParams.get('filters[commodity]');
+    if (queriedCommodity === 'Paddy(Common)') {
+      return Response.json({
+        total: 1,
+        records: [{
+          state: 'Tamil Nadu',
+          district: 'Villupuram',
+          market: 'Villupuram RM',
+          commodity: 'Paddy(Common)',
+          variety: 'Common',
+          grade: 'FAQ',
+          arrival_date: '22/12/2026',
+          min_price: '2133',
+          modal_price: '2271',
+          max_price: '2409',
+        }],
+      });
+    }
+    return Response.json({ total: 0, records: [] });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the rice price in Coimbatore, Tamil Nadu?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /not rice prices or a local rice quote/);
+    assert.match(result.reply, /Paddy\(Common\)/);
+    assert.match(result.reply, /Villupuram, Tamil Nadu/);
+    assert.match(result.reply, /modal ₹2,271, max/);
+    assert.deepEqual(dataQueries.map((query) => query.searchParams.get('filters[commodity]')), [
+      'Rice',
+      'Rice',
+      'Paddy(Common)',
+    ]);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API includes official Rice variety rows in a broad Rice search', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'price_lookup',
+                    commodity: 'Rice',
+                    state: 'Maharashtra',
+                    districts: [],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'Use the listed variety and date for comparison.' } }] });
+    }
+
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Maharashtra',
+        district: 'Thane',
+        market: 'APMC Kalyan',
+        commodity: 'Rice(Fine/Superfine/Grade A)',
+        variety: 'Fine',
+        grade: 'FAQ',
+        arrival_date: '22/12/2026',
+        min_price: '7800',
+        modal_price: '8400',
+        max_price: '9000',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the rice price in Maharashtra?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /Rice\(Fine\/Superfine\/Grade A\)/);
+    assert.match(result.reply, /modal ₹8,400, max/);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousKey === undefined) delete process.env.GROQ_API_KEY;
@@ -208,7 +429,13 @@ test('chat API answers general questions without requesting official prices', as
         }],
       });
     }
-    return Response.json({ choices: [{ message: { content: 'Compare buyer offers and account for transport costs.' } }] });
+    return Response.json({
+      choices: [{
+        message: {
+          content: '**Compare buyer offers**\n\n| Market | Modal |\n|---|---|\n| Market A | ₹100 |\n\nAccount for transport costs.',
+        },
+      }],
+    });
   };
 
   try {
@@ -216,7 +443,11 @@ test('chat API answers general questions without requesting official prices', as
       messages: [{ role: 'user', content: 'How should I compare buyer offers?' }],
     }));
     assert.equal(response.status, 200);
-    assert.match((await response.json()).reply, /transport costs/);
+    const result = await response.json();
+    assert.match(result.reply, /Compare buyer offers/);
+    assert.match(result.reply, /- Market A — ₹100/);
+    assert.match(result.reply, /transport costs/);
+    assert.doesNotMatch(result.reply, /\*\*|\|---\|/);
     assert.equal(calls.length, 2);
     assert.equal(calls.some((call) => call.url.includes('api.data.gov.in')), false);
   } finally {
