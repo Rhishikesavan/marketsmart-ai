@@ -123,6 +123,15 @@ test('chat API fetches official prices for natural-language mandi questions', as
     assert.equal(calls[1].url.includes('api.data.gov.in'), true);
     const dataUrl = new URL(calls[1].url);
     assert.equal(dataUrl.searchParams.get('api-key'), 'data-test-key');
+    assert.deepEqual([...dataUrl.searchParams.keys()], [
+      'limit',
+      'offset',
+      'format',
+      'filters[commodity]',
+      'filters[state]',
+      'filters[district]',
+      'api-key',
+    ]);
     assert.equal(dataUrl.searchParams.get('filters[commodity]'), 'Onion');
     assert.equal(dataUrl.searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(dataUrl.searchParams.get('filters[district]'), 'Salem');

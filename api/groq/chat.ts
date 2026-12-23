@@ -277,13 +277,13 @@ const fetchOfficialPrices = async (
   let total: number | null = null;
   while (total === null || rawRecords.length < total) {
     const url = new URL(`https://api.data.gov.in/resource/${DAILY_RESOURCE_ID}`);
-    url.searchParams.set('api-key', apiKey);
-    url.searchParams.set('format', 'json');
     url.searchParams.set('limit', String(DATA_PAGE_SIZE));
     url.searchParams.set('offset', String(rawRecords.length));
+    url.searchParams.set('format', 'json');
     url.searchParams.set('filters[commodity]', commodity);
     url.searchParams.set('filters[state]', state);
     if (districts.length === 1) url.searchParams.set('filters[district]', districts[0]);
+    url.searchParams.set('api-key', apiKey);
 
     let response: Response | undefined;
     for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
@@ -304,8 +304,11 @@ const fetchOfficialPrices = async (
       throw new Error(`Could not load official mandi prices from Data.gov.in (${status}). Please try again.`);
     }
 
-    const data = await response.json() as { records?: unknown; total?: unknown };
+    const data = await response.json() as { records?: unknown; total?: unknown; message?: unknown };
     const pageTotal = Number(data.total);
+    if (typeof data.message === 'string' && /no query was rec/i.test(data.message)) {
+      throw new Error(`Data.gov.in rejected the mandi query: ${data.message}`);
+    }
     if (!Array.isArray(data.records) || !Number.isFinite(pageTotal) || pageTotal < 0) {
       throw new Error('Data.gov.in returned an invalid mandi price response.');
     }

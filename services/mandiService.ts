@@ -27,7 +27,7 @@ interface CachedResult {
 type Resource = 'daily' | 'history';
 
 const cacheKey = (resource: Resource, commodity: string | undefined, filters: MarketFilters): string =>
-  `government_prices_${resource}_${JSON.stringify({ commodity, filters })}`;
+  `government_prices_v2_${resource}_${JSON.stringify({ commodity, filters })}`;
 
 const readCache = (key: string): CachedResult | null => {
   try {
@@ -86,11 +86,10 @@ const loadAllRecords = async (
     ] as const);
 
   const rawRecords = await fetchAllPages<Record<string, unknown>>(async (offset, limit): Promise<ApiPage<Record<string, unknown>>> => {
-    const query = new URLSearchParams({
-      format: 'json',
-      limit: String(limit),
-      offset: String(offset),
-    });
+    const query = new URLSearchParams();
+    query.set('limit', String(limit));
+    query.set('offset', String(offset));
+    query.set('format', 'json');
     if (resource === 'history') query.set('sort[Arrival_Date]', 'desc');
     for (const [key, value] of entries) query.set(key, value);
 
@@ -119,8 +118,11 @@ const loadAllRecords = async (
       throw new Error(`Data.gov.in ${resource} request failed (${response.status}): ${message}`);
     }
 
-    const data = await response.json() as { records?: unknown; total?: unknown };
+    const data = await response.json() as { records?: unknown; total?: unknown; message?: unknown };
     const total = Number(data.total);
+    if (typeof data.message === 'string' && /no query was rec/i.test(data.message)) {
+      throw new Error(`Data.gov.in rejected the ${resource} query: ${data.message}`);
+    }
     if (!Array.isArray(data.records) || !Number.isFinite(total) || total < 0) {
       throw new Error(`Data.gov.in returned an invalid ${resource} response`);
     }

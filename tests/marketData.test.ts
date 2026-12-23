@@ -202,9 +202,34 @@ test('Tamil Nadu all-goods query omits commodity filtering and retries rate limi
   try {
     const result = await fetchMandiPrices(undefined, { state: 'Tamil Nadu' });
     assert.deepEqual(result.records.map((record) => record.commodity), ['Paddy(Common)', 'Rice']);
+    assert.deepEqual([...urls[0].searchParams.keys()], ['limit', 'offset', 'format', 'filters[state]']);
     assert.equal(urls[0].searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(urls[0].searchParams.has('filters[commodity]'), false);
     assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('Data.gov.in no-query responses fail instead of caching an empty result', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let cacheWrites = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => null, setItem: () => { cacheWrites += 1; } },
+  });
+  globalThis.fetch = async () => Response.json({
+    message: 'No query was recieved.',
+    total: 0,
+    records: [],
+  });
+
+  try {
+    await assert.rejects(fetchMandiPrices('Rice'), /Data.gov.in rejected the daily query/);
+    assert.equal(cacheWrites, 0);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
