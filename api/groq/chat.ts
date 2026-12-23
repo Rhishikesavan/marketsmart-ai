@@ -208,6 +208,15 @@ const parseChatIntent = (value: unknown): ChatIntent | null => {
   }
 };
 
+const parseChatIntentText = (value: unknown): ChatIntent | null => {
+  if (typeof value !== 'string') return null;
+  const direct = parseChatIntent(value);
+  if (direct) return direct;
+  const start = value.indexOf('{');
+  const end = value.lastIndexOf('}');
+  return start >= 0 && end > start ? parseChatIntent(value.slice(start, end + 1)) : null;
+};
+
 const isNegotiationFollowUp = (message: string): boolean =>
   /\b(sweet[\s-]*spot|(?:final|fair|best|ideal|target) price|what price should i (?:finali[sz]e|ask|quote|accept)|for what price should i|what should i (?:finali[sz]e|ask|quote|accept))\b/i.test(message);
 
@@ -266,9 +275,8 @@ const extractIntentAsJson = async (
       },
       ...messages,
     ],
-    response_format: { type: 'json_object' },
     temperature: 0,
-    max_tokens: 160,
+    max_tokens: 300,
   });
   const result = await response.json() as {
     choices?: Array<{ message?: { content?: unknown } }>;
@@ -282,7 +290,7 @@ const extractIntentAsJson = async (
     throw new Error(message);
   }
 
-  const intent = parseChatIntent(result.choices?.[0]?.message?.content);
+  const intent = parseChatIntentText(result.choices?.[0]?.message?.content);
   if (!intent) throw new Error('The chat service could not understand the price query. Please try rephrasing it.');
   return intent;
 };

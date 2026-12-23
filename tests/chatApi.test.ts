@@ -315,7 +315,7 @@ test('chat API retries a malformed Groq tool call with structured JSON extractio
           error: { message: toolFailures[toolFailureIndex++] },
         }, { status: 400 });
       }
-      assert.deepEqual(body?.response_format, { type: 'json_object' });
+      assert.equal(body?.response_format, undefined);
       return Response.json({
         choices: [{
           message: {
