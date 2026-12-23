@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { PRODUCTS } from '../constants';
+import { INDIAN_STATES_AND_UTS, PRODUCTS } from '../constants';
 import {
   calculateMonthlyAverages,
   GovernmentPrice,
@@ -38,7 +38,7 @@ const TrendsDashboard: React.FC = () => {
   [currentRecords]);
 
   useEffect(() => {
-    if (!product || !filters.state || !filters.district || !filters.variety || !filters.grade) {
+    if (!product || !filters.state || !filters.district) {
       setHistoryRecords([]);
       setCurrentRecords([]);
       setHistoryStatus(null);
@@ -84,28 +84,21 @@ const TrendsDashboard: React.FC = () => {
   const updateDraft = (key: keyof MarketFilters, value: string) => {
     setDraftFilters((previous) => {
       const next = { ...previous, [key]: value || undefined };
-      if (key === 'state') {
-        next.district = undefined;
-        next.market = undefined;
-      }
-      if (key === 'district') next.market = undefined;
+      if (key === 'state') next.district = undefined;
       return next;
     });
   };
 
   const applyFilters = (event: FormEvent) => {
     event.preventDefault();
-    if (!draftFilters.state?.trim() || !draftFilters.district?.trim() || !draftFilters.variety?.trim() || !draftFilters.grade?.trim()) {
-      setFormError('Enter an exact state, district, variety, and grade before comparing historical prices.');
+    if (!draftFilters.state?.trim() || !draftFilters.district?.trim()) {
+      setFormError('Choose a state and enter a district before loading historical prices.');
       return;
     }
     setFormError(null);
     setFilters({
       state: draftFilters.state.trim(),
       district: draftFilters.district.trim(),
-      market: draftFilters.market?.trim() || undefined,
-      variety: draftFilters.variety?.trim() || undefined,
-      grade: draftFilters.grade?.trim() || undefined,
     });
   };
 
@@ -123,7 +116,7 @@ const TrendsDashboard: React.FC = () => {
       <div className="space-y-2">
         <div className="inline-block rounded-full border border-purple-500/20 bg-purple-500/10 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-purple-400">Official price history</div>
         <h2 className="text-3xl font-black leading-none tracking-tight text-white sm:text-4xl">Monthly Market Prices</h2>
-        <p className="text-sm font-medium text-slate-400 sm:text-base">Monthly averages use real government records only. No forecasts or estimated prices are shown.</p>
+        <p className="text-sm font-medium text-slate-400 sm:text-base">Explore monthly averages from official records for a crop and district. Varieties and grades are included together; no forecasts are shown.</p>
       </div>
 
       <form onSubmit={applyFilters} className="glass-card grid grid-cols-1 gap-4 rounded-2xl p-5 sm:grid-cols-2 sm:rounded-[2rem] sm:p-7 xl:grid-cols-3">
@@ -137,26 +130,30 @@ const TrendsDashboard: React.FC = () => {
             {PRODUCTS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
-        {([
-          ['state', 'Exact state (required)'],
-          ['district', 'Exact district (required)'],
-          ['market', 'Exact market (optional)'],
-          ['variety', 'Exact variety (required)'],
-          ['grade', 'Exact grade (required)'],
-        ] as const).map(([key, label]) => (
-          <label key={key} className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
-            {label}
-            <input
-              value={draftFilters[key] || ''}
-              onChange={(event) => updateDraft(key, event.target.value)}
-              placeholder={key === 'state' ? 'Tamil Nadu' : key === 'district' ? 'Chennai' : ''}
-              className="rounded-xl border border-white/10 bg-slate-900 p-3 font-bold normal-case tracking-normal text-white placeholder:text-slate-600"
-            />
-          </label>
-        ))}
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          State
+          <select
+            value={draftFilters.state || ''}
+            onChange={(event) => updateDraft('state', event.target.value)}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 font-bold text-white"
+          >
+            <option value="">Choose a state / UT</option>
+            {INDIAN_STATES_AND_UTS.map((state) => <option key={state} value={state}>{state}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
+          District
+          <input
+            value={draftFilters.district || ''}
+            onChange={(event) => updateDraft('district', event.target.value)}
+            placeholder="Enter a district (e.g., Prakasam)"
+            disabled={!draftFilters.state}
+            className="rounded-xl border border-white/10 bg-slate-900 p-3 font-bold normal-case tracking-normal text-white placeholder:text-slate-600 disabled:opacity-50"
+          />
+        </label>
         <div className="flex flex-col justify-end">
-          <button type="submit" disabled={loading} className="rounded-xl bg-blue-600 px-5 py-3 font-black text-white transition-colors hover:bg-blue-500 disabled:opacity-50">
-            {loading ? 'Loading government records…' : 'Load exact match'}
+          <button type="submit" disabled={loading || !draftFilters.state || !draftFilters.district?.trim()} className="rounded-xl bg-blue-600 px-5 py-3 font-black text-white transition-colors hover:bg-blue-500 disabled:opacity-50">
+            {loading ? 'Loading government records…' : 'Show price trend'}
           </button>
         </div>
         {formError && <p role="alert" className="text-sm font-bold text-amber-300 sm:col-span-2 xl:col-span-3">{formError}</p>}
@@ -164,9 +161,9 @@ const TrendsDashboard: React.FC = () => {
 
       {error && <p role="status" className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-200">{error}</p>}
 
-      {!filters.state || !filters.district || !filters.variety || !filters.grade ? (
+      {!filters.state || !filters.district ? (
         <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-300 sm:rounded-[2rem]">
-          Enter an exact state, district, variety, and grade to compare like-for-like history records.
+          Choose a commodity and state, enter a district, then select Show price trend to view monthly government prices.
         </div>
       ) : (
         <>
@@ -194,9 +191,6 @@ const TrendsDashboard: React.FC = () => {
 
           <div className="text-xs text-slate-400">
             Exact query: {product?.name}, {filters.state}, {filters.district}
-            {filters.market ? `, ${filters.market}` : ''}
-            {filters.variety ? `, ${filters.variety}` : ''}
-            {filters.grade ? `, ${filters.grade}` : ''}.
             {historyStatus && <span className="ml-2">History source: data.gov.in · {historyStatus} response.</span>}
             {oldestHistoryDate && newestHistoryDate && <span className="ml-2">History arrival dates: {oldestHistoryDate}–{newestHistoryDate}.</span>}
           </div>
@@ -206,7 +200,7 @@ const TrendsDashboard: React.FC = () => {
               <h3 className="text-sm font-black uppercase tracking-[0.18em] text-white sm:text-lg">Monthly mean modal price · ₹ per quintal</h3>
               <p className="text-xs text-slate-400">
                 {monthlyData.length > 0
-                  ? `Grouped from ${historyRecords.filter((record) => !record.invalidRange).length} valid historical records. Each month also reports its distinct arrival dates.`
+                  ? `Grouped from ${historyRecords.filter((record) => !record.invalidRange).length} valid records across reported varieties and grades. Each month also reports distinct arrival dates.`
                   : 'No valid government history is available for these exact filters.'}
               </p>
             </div>
