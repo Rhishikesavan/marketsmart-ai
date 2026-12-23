@@ -1,5 +1,5 @@
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, Bar, CartesianGrid, ComposedChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { INDIAN_STATES_AND_UTS, PRODUCTS } from '../constants';
 import {
   calculateMonthlyAverages,
@@ -20,8 +20,11 @@ const formatPerKg = (pricePerQuintal: number): string => {
   return price === null ? '—' : `₹${price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 };
 
+type ChartMode = 'area' | 'bar';
+
 const TrendsDashboard: React.FC = () => {
   const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
+  const [chartMode, setChartMode] = useState<ChartMode>('area');
   const [draftFilters, setDraftFilters] = useState<MarketFilters>({});
   const [filters, setFilters] = useState<MarketFilters>({});
   const [historyRecords, setHistoryRecords] = useState<GovernmentPrice[]>([]);
@@ -196,13 +199,33 @@ const TrendsDashboard: React.FC = () => {
           </div>
 
           <div className="glass-card min-h-[380px] rounded-2xl border-white/5 bg-slate-900/40 p-5 shadow-2xl sm:rounded-[2.5rem] sm:p-10">
-            <div className="mb-8 flex flex-col gap-2 sm:mb-10">
-              <h3 className="text-sm font-black uppercase tracking-[0.18em] text-white sm:text-lg">Monthly mean modal price · ₹ per quintal</h3>
-              <p className="text-xs text-slate-400">
-                {monthlyData.length > 0
-                  ? `Grouped from ${historyRecords.filter((record) => !record.invalidRange).length} valid records across reported varieties and grades. Each month also reports distinct arrival dates.`
-                  : 'No valid government history is available for these exact filters.'}
-              </p>
+            <div className="mb-8 flex flex-col gap-4 sm:mb-10 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-2">
+                <h3 className="text-sm font-black uppercase tracking-[0.18em] text-white sm:text-lg">Monthly mean modal price · ₹ per quintal</h3>
+                <p className="text-xs text-slate-400">
+                  {monthlyData.length > 0
+                    ? `Grouped from ${historyRecords.filter((record) => !record.invalidRange).length} valid records across reported varieties and grades. Each month also reports distinct arrival dates.`
+                    : 'No valid government history is available for these exact filters.'}
+                </p>
+              </div>
+              <div role="group" aria-label="Price chart style" className="flex shrink-0 gap-2">
+                {([
+                  ['area', 'Trend area'],
+                  ['bar', 'Monthly bars'],
+                ] as const).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={chartMode === mode}
+                    onClick={() => setChartMode(mode)}
+                    className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
+                      chartMode === mode ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             {monthlyData.length > 0 ? (
               <>
@@ -213,7 +236,7 @@ const TrendsDashboard: React.FC = () => {
                     minWidth={0}
                     initialDimension={{ width: 800, height: 420 }}
                   >
-                    <AreaChart data={monthlyData}>
+                    <ComposedChart data={monthlyData}>
                       <defs>
                         <linearGradient id="officialMonthlyPrice" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.4} />
@@ -227,8 +250,10 @@ const TrendsDashboard: React.FC = () => {
                         contentStyle={{ backgroundColor: '#020617', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '12px' }}
                         formatter={(value, name) => name === 'average' ? [`₹${Number(value).toLocaleString('en-IN')}`, 'Monthly mean'] : [value, name]}
                       />
-                      <Area type="monotone" dataKey="average" stroke="#3b82f6" fill="url(#officialMonthlyPrice)" strokeWidth={3} />
-                    </AreaChart>
+                      {chartMode === 'area'
+                        ? <Area type="monotone" dataKey="average" stroke="#3b82f6" fill="url(#officialMonthlyPrice)" strokeWidth={3} />
+                        : <Bar dataKey="average" fill="#3b82f6" radius={[6, 6, 0, 0]} />}
+                    </ComposedChart>
                   </ResponsiveContainer>
                 </div>
                 <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
