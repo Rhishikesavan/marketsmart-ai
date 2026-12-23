@@ -145,7 +145,17 @@ const MarketDashboard: React.FC = () => {
     return currentRecords.filter((record) => !record.invalidRange && matchesSearch(record, filterText));
   }, [allGoodsSelected, currentRecords, filterText, filters.variety, filters.grade]);
 
+  const summaryRecords = useMemo(() => {
+    if (allGoodsSelected) return [];
+    return currentRecords.filter((record) => matchesSearch(record, filterText));
+  }, [allGoodsSelected, currentRecords, filterText]);
+
   const summary = useMemo(
+    () => calculatePriceSummary(summaryRecords),
+    [summaryRecords]
+  );
+
+  const comparisonSummary = useMemo(
     () => calculatePriceSummary(comparableRecords),
     [comparableRecords]
   );
@@ -194,10 +204,6 @@ const MarketDashboard: React.FC = () => {
   const procurement = PROCUREMENT_REFERENCES.filter((reference) =>
     currentProduct?.name === reference.commodity && filters.state === reference.state
   );
-
-  const selectedDates = summary.dates.length > 0
-    ? summary.dates.join(', ')
-    : 'No valid dated records';
 
   const FilterSelect = ({
     label,
@@ -325,8 +331,8 @@ const MarketDashboard: React.FC = () => {
         {allGoodsSelected
           ? 'All returned goods are listed; comparisons are disabled across different commodities.'
           : filters.variety && filters.grade
-          ? `Comparison uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records. Arrival dates: ${selectedDates}.`
-          : 'Select both a variety and grade to compare like-for-like prices.'}
+          ? `Like-for-like comparison uses ${comparisonSummary.marketCount} markets and ${comparisonSummary.validRecordCount} valid records. Arrival dates: ${comparisonSummary.dates.length > 0 ? comparisonSummary.dates.join(', ') : 'No valid dated records'}.`
+          : `Summary uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records across reported varieties and grades. Select both for like-for-like comparisons.`}
         {dataStatus && <span className="ml-2 text-slate-500">Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached successful response' : 'stale cached response'}.</span>}
       </div>
 
@@ -355,7 +361,7 @@ const MarketDashboard: React.FC = () => {
                   <td className="px-5 py-5 font-black text-white">{formatPrice(record.modalPrice)}<div className="text-xs font-medium text-slate-500">{formatPerKg(record.modalPrice)}/kg</div></td>
                   <td className="px-5 py-5 text-slate-300">{formatPrice(record.maxPrice)}<div className="text-xs text-slate-500">{formatPerKg(record.maxPrice)}/kg</div></td>
                   <td className="px-5 py-5 text-slate-300">{record.arrivalDate || 'Date not supplied'}</td>
-                  <td className="px-5 py-5 text-xs text-slate-400">{sellerNote(record, summary)}</td>
+                  <td className="px-5 py-5 text-xs text-slate-400">{sellerNote(record, comparisonSummary)}</td>
                 </tr>
               ))}
             </tbody>
@@ -377,7 +383,7 @@ const MarketDashboard: React.FC = () => {
                   <PriceCell label="Modal" value={record.modalPrice} />
                   <PriceCell label="Max" value={record.maxPrice} />
                 </div>
-                <p className="text-xs text-slate-400">{sellerNote(record, summary)}</p>
+                <p className="text-xs text-slate-400">{sellerNote(record, comparisonSummary)}</p>
                 {record.invalidRange && <p className="text-xs font-bold text-amber-300">Government values fail min ≤ modal ≤ max; excluded from comparisons.</p>}
               </article>
             ))}
@@ -402,6 +408,7 @@ const MarketDashboard: React.FC = () => {
 
 const sellerNote = (record: GovernmentPrice, summary: ReturnType<typeof calculatePriceSummary>): string => {
   if (record.invalidRange) return 'Range check failed; verify source record.';
+  if (summary.validRecordCount === 0) return 'Select variety and grade for like-for-like advice.';
   const deviation = deviationFromAverage(record.modalPrice, summary);
   if (deviation === null) return 'Not enough comparable data for advice.';
   if (deviation < 0) return 'Below average: compare other markets before selling.';
