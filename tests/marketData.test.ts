@@ -12,7 +12,7 @@ import {
   parseHistoryRecord,
   pricePerKg,
 } from '../services/marketData.ts';
-import { fetchLatestMandiPrices, fetchMandiPrices } from '../services/mandiService.ts';
+import { fetchLatestMandiPrices, fetchMandiHistory, fetchMandiPrices } from '../services/mandiService.ts';
 
 const record = (overrides: Record<string, unknown> = {}) => ({
   state: 'Tamil Nadu',
@@ -306,6 +306,52 @@ test('latest price lookup supplements the sparse daily feed with dated historica
     assert.equal(historyQueries.every((url) => url.searchParams.get('sort[Arrival_Date]') === 'desc'), true);
     assert.equal(historyQueries[1].searchParams.get('filters[State]'), 'Tamil Nadu');
     assert.equal(historyQueries[1].searchParams.get('filters[Commodity]'), 'Rice');
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('history lookup maps the cucumber spelling and retries transient gateway errors', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const urls: URL[] = [];
+  let calls = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => null, setItem: () => undefined },
+  });
+  globalThis.fetch = async (input) => {
+    urls.push(new URL(String(input), 'http://localhost'));
+    calls += 1;
+    if (calls === 1) return Response.json({ error: 'temporary gateway error' }, { status: 502 });
+    return Response.json({
+      total: 1,
+      records: [{
+        State: 'Tamil Nadu',
+        District: 'Coimbatore',
+        Market: 'Vadavalli(Uzhavar Sandhai )',
+        Commodity: 'Cucumbar(Kheera)',
+        Variety: 'Cucumbar',
+        Grade: 'Local',
+        Arrival_Date: '22/12/2026',
+        Min_Price: '3000',
+        Modal_Price: '3200',
+        Max_Price: '3400',
+      }],
+    });
+  };
+
+  try {
+    const result = await fetchMandiHistory('Cucumber(Kheera)', {
+      state: 'Tamil Nadu',
+      district: 'Coimbatore',
+    });
+    assert.equal(calls, 2);
+    assert.equal(urls[0].searchParams.get('filters[Commodity]'), 'Cucumbar(Kheera)');
+    assert.equal(result.records.length, 1);
+    assert.equal(result.records[0].modalPrice, 3200);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);

@@ -1,6 +1,7 @@
 import {
   filterExactRecords,
   fetchAllPages,
+  historyCommodityName,
   latestPerMarket,
   parseDailyRecord,
   parseHistoryRecord,
@@ -13,6 +14,7 @@ const CACHE_TTL = 30 * 60 * 1000;
 const PAGE_SIZE = 500;
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_RATE_LIMIT_RETRIES = 3;
+const MAX_TRANSIENT_RETRIES = 2;
 
 export interface MarketDataResult {
   records: GovernmentPrice[];
@@ -86,7 +88,9 @@ const loadAllRecords = async (
     .filter(([, value]) => typeof value === 'string' && value.trim())
     .map(([key, value]) => [
       `filters[${key === 'commodity' ? (dataResource === 'history' ? 'Commodity' : 'commodity') : fieldNames[key as keyof MarketFilters]}]`,
-      value as string,
+      key === 'commodity' && dataResource === 'history'
+        ? historyCommodityName(value as string)
+        : value as string,
     ] as const);
 
   const loadPage = async (offset: number, limit: number): Promise<ApiPage<Record<string, unknown>>> => {
@@ -98,22 +102,38 @@ const loadAllRecords = async (
     for (const [key, value] of entries) query.set(key, value);
 
     let response: Response | undefined;
-    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+    let attempt = 0;
+    while (true) {
       const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      response = await fetch(`/api/data-gov/${resourceId}?${query.toString()}`, { signal: requestSignal });
-      if (response.status !== 429 || attempt === MAX_RATE_LIMIT_RETRIES) break;
+      try {
+        response = await fetch(`/api/data-gov/${resourceId}?${query.toString()}`, { signal: requestSignal });
+      } catch (error) {
+        if (signal?.aborted || attempt >= MAX_TRANSIENT_RETRIES) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500 * (2 ** attempt)));
+        attempt += 1;
+        continue;
+      }
+
+      const rateLimited = response.status === 429;
+      const transientFailure = response.status >= 500 && response.status <= 599;
+      if ((!rateLimited && !transientFailure) ||
+        (rateLimited && attempt >= MAX_RATE_LIMIT_RETRIES) ||
+        (transientFailure && attempt >= MAX_TRANSIENT_RETRIES)) break;
 
       const retryAfter = response.headers.get('Retry-After');
       const retrySeconds = retryAfter === null ? Number.NaN : Number(retryAfter);
       const retryDate = retryAfter === null ? Number.NaN : Date.parse(retryAfter);
-      const delayMs = Number.isFinite(retrySeconds)
+      const delayMs = rateLimited && Number.isFinite(retrySeconds)
         ? Math.max(1000, Math.min(retrySeconds * 1000, 30_000))
-        : Number.isFinite(retryDate)
+        : rateLimited && Number.isFinite(retryDate)
           ? Math.max(1000, Math.min(retryDate - Date.now(), 30_000))
-          : Math.min(1000 * (2 ** attempt), 8000);
+          : rateLimited
+            ? Math.min(1000 * (2 ** attempt), 8000)
+            : 500 * (2 ** attempt);
       await response.body?.cancel();
       await new Promise((resolve) => setTimeout(resolve, delayMs));
+      attempt += 1;
     }
 
     if (!response) throw new Error(`Data.gov.in ${dataResource} request did not return a response`);

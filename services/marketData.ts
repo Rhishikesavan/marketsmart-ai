@@ -101,13 +101,24 @@ export const parseHistoryRecord = (record: Record<string, unknown>): GovernmentP
   normalizeRecord(record, true);
 
 const exactValue = (value: string): string => value.trim().toLocaleLowerCase('en-IN');
+const normalizeCommodity = (value: string): string =>
+  exactValue(value).replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')');
+const canonicalCommodity = (value: string): string => {
+  const normalized = normalizeCommodity(value);
+  return normalized === 'cucumber(kheera)' || normalized === 'cucumbar(kheera)'
+    ? 'cucumbar(kheera)'
+    : normalized;
+};
+
+export const historyCommodityName = (commodity: string): string =>
+  canonicalCommodity(commodity) === 'cucumbar(kheera)' ? 'Cucumbar(Kheera)' : commodity;
 
 export const filterExactRecords = (
   records: GovernmentPrice[],
   commodity: string | undefined,
   filters: MarketFilters = {}
 ): GovernmentPrice[] => records.filter((record) =>
-  (!commodity || exactValue(record.commodity) === exactValue(commodity)) &&
+  (!commodity || canonicalCommodity(record.commodity) === canonicalCommodity(commodity)) &&
   (!filters.state || exactValue(record.state) === exactValue(filters.state)) &&
   (!filters.district || exactValue(record.district) === exactValue(filters.district)) &&
   (!filters.market || exactValue(record.market) === exactValue(filters.market)) &&
