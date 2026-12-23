@@ -84,11 +84,7 @@ const PriceCalculator: React.FC = () => {
   const updateFilter = (key: keyof MarketFilters, value: string) => {
     setFilters((previous) => {
       const next = { ...previous, [key]: value || undefined };
-      if (key === 'state') {
-        next.district = undefined;
-        next.market = undefined;
-      }
-      if (key === 'district') next.market = undefined;
+      if (key === 'state') next.district = undefined;
       return next;
     });
   };
@@ -153,16 +149,13 @@ const PriceCalculator: React.FC = () => {
                 <option value="">Select a market record</option>
                 {records.map((record, index) => (
                   <option key={`${record.market}-${record.variety}-${record.grade}-${record.arrivalDate}-${index}`} value={String(index)}>
-                    {record.market} · {record.variety || 'No variety'} · {record.grade || 'No grade'} · {record.arrivalDate || 'No date'}
+                    {record.market} · {record.district}, {record.state} · {record.variety || 'No variety'} · {record.grade || 'No grade'} · {record.arrivalDate || 'No date'}
                   </option>
                 ))}
               </select>
             </label>
             <FilterSelect label="State" value={filters.state} options={optionsFor(records, 'state')} onChange={(value) => updateFilter('state', value)} />
             <FilterSelect label="District" value={filters.district} options={optionsFor(records, 'district')} onChange={(value) => updateFilter('district', value)} />
-            <FilterSelect label="Market" value={filters.market} options={optionsFor(records, 'market')} onChange={(value) => updateFilter('market', value)} />
-            <FilterSelect label="Variety" value={filters.variety} options={optionsFor(records, 'variety')} onChange={(value) => updateFilter('variety', value)} />
-            <FilterSelect label="Grade" value={filters.grade} options={optionsFor(records, 'grade')} onChange={(value) => updateFilter('grade', value)} />
             <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
               Quantity
               <div className="flex rounded-xl border border-white/10 bg-slate-900">
