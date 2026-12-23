@@ -292,6 +292,92 @@ test('chat API canonicalizes model-extracted commodity names for case-sensitive 
   }
 });
 
+test('chat API retries a malformed Groq tool call with structured JSON extraction', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  let groqCalls = 0;
+  let toolFailureIndex = 0;
+  const toolFailures = [
+    'Failed to parse tool call arguments as JSON',
+    'Tool choice is required, but model did not call a tool',
+  ];
+  const dataQueries: URL[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      groqCalls += 1;
+      if (body?.tools) {
+        return Response.json({
+          error: { message: toolFailures[toolFailureIndex++] },
+        }, { status: 400 });
+      }
+      assert.deepEqual(body?.response_format, { type: 'json_object' });
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              intent: 'price_lookup',
+              commodity: 'onion',
+              state: '',
+              districts: [],
+            }),
+          },
+        }],
+      });
+    }
+
+    const query = new URL(url);
+    dataQueries.push(query);
+    if (url.includes('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      return Response.json({
+        total: 1,
+        records: [{
+          State: 'Gujarat',
+          District: 'Anand',
+          Market: 'Anand APMC',
+          Commodity: 'Onion',
+          Variety: 'Local',
+          Grade: 'FAQ',
+          Arrival_Date: '22/12/2026',
+          Min_Price: '2500',
+          Modal_Price: '2700',
+          Max_Price: '2900',
+        }],
+      });
+    }
+    return Response.json({ total: 0, records: [] });
+  };
+
+  try {
+    for (let index = 0; index < toolFailures.length; index += 1) {
+      const response = await handler(request({
+        messages: [{ role: 'user', content: 'price of onion' }],
+        location: { state: 'Gujarat', district: 'Anand' },
+      }));
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.match(result.reply, /Anand APMC/);
+      assert.match(result.reply, /modal ₹2,700/);
+    }
+    assert.equal(groqCalls, 4);
+    assert.equal(dataQueries.length, 4);
+    for (const index of [1, 3]) {
+      assert.equal(dataQueries[index].searchParams.get('filters[Commodity]'), 'Onion');
+      assert.equal(dataQueries[index].searchParams.get('filters[District]'), 'Anand');
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
 test('chat API uses Groq for negotiation advice grounded in official prices', async () => {
   const previousKey = process.env.GROQ_API_KEY;
   const previousDataKey = process.env.DATAGOV_API_KEY;

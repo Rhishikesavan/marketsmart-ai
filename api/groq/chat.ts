@@ -238,6 +238,55 @@ const requestGroq = async (apiKey: string, payload: Record<string, unknown>): Pr
     signal: AbortSignal.timeout(30_000),
   });
 
+const intentSystemPrompt = (location: ChatLocation | null): string => [
+  'Classify the latest user message and extract its mandi context.',
+  'Use intent "price_lookup" only when they ask for a current or recent official agricultural commodity/mandi price.',
+  'Use intent "negotiation_advice" when they ask for a target, sweet spot, fair/final selling price, or how to negotiate an offer, including follow-ups to an earlier price discussion.',
+  'Use intent "general" for other questions.',
+  'For price lookups and negotiation advice, extract one commodity using its official Indian mandi name, plus the relevant Indian state and districts from the full conversation.',
+  'Return districts as separate names, never combine them. Use an empty array when none are specified.',
+  'Use official state spellings such as "Tamil Nadu". Use empty strings for missing fields. Do not invent a location or commodity.',
+  'For short follow-ups such as "what is the sweet spot?" or "what price should I finalize?", resolve the crop and location from the earlier user messages, not from assumptions.',
+  location
+    ? `The selected default location is ${location.district ? `${location.district}, ` : ''}${location.state}. Use it when the price question omits a location, but prefer any different location explicitly stated in the user's question.`
+    : '',
+].filter(Boolean).join(' ');
+
+const extractIntentAsJson = async (
+  messages: ChatMessage[],
+  apiKey: string,
+  location: ChatLocation | null
+): Promise<ChatIntent> => {
+  const response = await requestGroq(apiKey, {
+    model: 'openai/gpt-oss-20b',
+    messages: [
+      {
+        role: 'system',
+        content: `${intentSystemPrompt(location)} Return one valid JSON object with exactly these fields: intent ("price_lookup", "negotiation_advice", or "general"), commodity (string), state (string), districts (array of strings). Use empty strings and an empty array for missing details. Do not include markdown or extra text.`,
+      },
+      ...messages,
+    ],
+    response_format: { type: 'json_object' },
+    temperature: 0,
+    max_tokens: 160,
+  });
+  const result = await response.json() as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+    error?: { message?: unknown };
+  };
+  if (!response.ok) {
+    const message = typeof result.error?.message === 'string'
+      ? result.error.message
+      : 'The Groq chat service rejected the structured query';
+    console.error(`Groq JSON query extraction failed (${response.status}): ${message}`);
+    throw new Error(message);
+  }
+
+  const intent = parseChatIntent(result.choices?.[0]?.message?.content);
+  if (!intent) throw new Error('The chat service could not understand the price query. Please try rephrasing it.');
+  return intent;
+};
+
 const extractIntent = async (
   messages: ChatMessage[],
   apiKey: string,
@@ -248,19 +297,7 @@ const extractIntent = async (
     messages: [
       {
         role: 'system',
-        content: [
-          'Classify the latest user message and extract its mandi context.',
-          'Use intent "price_lookup" only when they ask for a current or recent official agricultural commodity/mandi price.',
-          'Use intent "negotiation_advice" when they ask for a target, sweet spot, fair/final selling price, or how to negotiate an offer, including follow-ups to an earlier price discussion.',
-          'Use intent "general" for other questions.',
-          'For price lookups and negotiation advice, extract one commodity using its official Indian mandi name, plus the relevant Indian state and districts from the full conversation.',
-          'Return districts as separate names, never combine them. Use an empty array when none are specified.',
-          'Use official state spellings such as "Tamil Nadu". Use empty strings for missing fields. Do not invent a location or commodity.',
-          'For short follow-ups such as "what is the sweet spot?" or "what price should I finalize?", resolve the crop and location from the earlier user messages, not from assumptions.',
-          location
-            ? `The selected default location is ${location.district ? `${location.district}, ` : ''}${location.state}. Use it when the price question omits a location, but prefer any different location explicitly stated in the user's question.`
-            : '',
-        ].join(' '),
+        content: intentSystemPrompt(location),
       },
       ...messages,
     ],
@@ -295,12 +332,19 @@ const extractIntent = async (
     const message = typeof result.error?.message === 'string'
       ? result.error.message
       : 'The Groq chat service rejected the request';
+    if (/tool choice is required|failed to parse tool call arguments|did not call a tool/i.test(message)) {
+      console.warn('Groq tool-based query extraction failed; retrying with structured JSON:', message);
+      return extractIntentAsJson(messages, apiKey, location);
+    }
     console.error(`Groq query extraction failed (${response.status}): ${message}`);
     throw new Error(message);
   }
 
   const intent = parseChatIntent(result.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments);
-  if (!intent) throw new Error('The chat service could not understand the price query. Please try rephrasing it.');
+  if (!intent) {
+    console.warn('Groq returned no valid query tool call; retrying with structured JSON.');
+    return extractIntentAsJson(messages, apiKey, location);
+  }
   return intent;
 };
 
