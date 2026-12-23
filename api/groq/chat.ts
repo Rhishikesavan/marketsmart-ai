@@ -30,15 +30,20 @@ interface ChatMarketRecord {
   minPrice: number | null;
   modalPrice: number;
   maxPrice: number | null;
+  source: 'daily' | 'history';
 }
 
 const DAILY_RESOURCE_ID = '9ef84268-d588-465a-a308-a864a43d0070';
+const HISTORY_RESOURCE_ID = '35985678-0d79-46b4-9ed6-6f13308a1d24';
 const MAX_MARKET_RECORDS = 20;
 const DATA_PAGE_SIZE = 500;
 const MAX_RATE_LIMIT_RETRIES = 3;
-const parseChatRecord = (value: unknown): ChatMarketRecord | null => {
+const parseChatRecord = (value: unknown, historical = false): ChatMarketRecord | null => {
   if (typeof value !== 'object' || value === null) return null;
   const row = value as Record<string, unknown>;
+  const field = (name: string): unknown => row[historical
+    ? name.split('_').map((part) => part[0].toUpperCase() + part.slice(1)).join('_')
+    : name];
   const text = (field: unknown): string =>
     typeof field === 'string' || typeof field === 'number' ? String(field).trim() : '';
   const price = (field: unknown): number | null => {
@@ -46,19 +51,20 @@ const parseChatRecord = (value: unknown): ChatMarketRecord | null => {
     const parsed = typeof field === 'number' ? field : Number(field.replace(/,/g, '').trim());
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   };
-  const modalPrice = price(row.modal_price);
+  const modalPrice = price(field('modal_price'));
   if (modalPrice === null) return null;
   return {
-    state: text(row.state),
-    district: text(row.district),
-    market: text(row.market),
-    commodity: text(row.commodity),
-    variety: text(row.variety),
-    grade: text(row.grade),
-    arrivalDate: text(row.arrival_date),
-    minPrice: price(row.min_price),
+    state: text(field('state')),
+    district: text(field('district')),
+    market: text(field('market')),
+    commodity: text(field('commodity')),
+    variety: text(field('variety')),
+    grade: text(field('grade')),
+    arrivalDate: text(field('arrival_date')),
+    minPrice: price(field('min_price')),
     modalPrice,
-    maxPrice: price(row.max_price),
+    maxPrice: price(field('max_price')),
+    source: historical ? 'history' : 'daily',
   };
 };
 const arrivalTimestamp = (value: string): number => {
@@ -368,6 +374,115 @@ const fetchOfficialPrices = async (
     .slice(0, MAX_MARKET_RECORDS);
 };
 
+const fetchOfficialHistoryPrices = async (
+  commodity: string,
+  state: string,
+  districts: string[],
+  apiKey: string
+): Promise<ChatMarketRecord[]> => {
+  const districtFilters: Array<string | undefined> = districts.length > 0 ? districts : [undefined];
+  const pages = await Promise.all(districtFilters.map(async (district) => {
+    const url = new URL(`https://api.data.gov.in/resource/${HISTORY_RESOURCE_ID}`);
+    url.searchParams.set('limit', String(DATA_PAGE_SIZE));
+    url.searchParams.set('offset', '0');
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('sort[Arrival_Date]', 'desc');
+    url.searchParams.set('filters[Commodity]', commodity);
+    url.searchParams.set('filters[State]', state);
+    if (district) url.searchParams.set('filters[District]', district);
+    url.searchParams.set('api-key', apiKey);
+
+    let response: Response | undefined;
+    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+      response = await fetch(url.toString(), {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.status !== 429 || attempt === MAX_RATE_LIMIT_RETRIES) break;
+      await response.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (2 ** attempt)));
+    }
+
+    if (!response) throw new Error('Data.gov.in historical mandi lookup did not return a response.');
+    if (!response.ok) {
+      const status = response.status;
+      await response.body?.cancel();
+      console.error(`Data.gov.in historical mandi lookup failed (${status})`);
+      throw new Error(`Could not load historical mandi prices from Data.gov.in (${status}).`);
+    }
+
+    const data = await response.json() as { records?: unknown; total?: unknown; message?: unknown };
+    if (typeof data.message === 'string' && /no query was rec/i.test(data.message)) {
+      throw new Error(`Data.gov.in rejected the historical mandi query: ${data.message}`);
+    }
+    if (!Array.isArray(data.records) || !Number.isFinite(Number(data.total)) || Number(data.total) < 0) {
+      throw new Error('Data.gov.in returned an invalid historical mandi price response.');
+    }
+    return data.records;
+  }));
+
+  const selectedDistricts = districts.map(normalized);
+  const latestByMarket = new Map<string, ChatMarketRecord>();
+  for (const rawRecord of pages.flat()) {
+    const record = parseChatRecord(rawRecord, true);
+    if (!record || !matchesCommodity(commodity, record.commodity) || normalized(record.state) !== normalized(state)) continue;
+    if (selectedDistricts.length > 0 && !selectedDistricts.includes(normalized(record.district))) continue;
+    const key = [
+      record.state,
+      record.district,
+      record.market,
+      record.commodity,
+      record.variety,
+      record.grade,
+    ].map(normalized).join('|');
+    const previous = latestByMarket.get(key);
+    if (!previous || arrivalTimestamp(record.arrivalDate) > arrivalTimestamp(previous.arrivalDate)) {
+      latestByMarket.set(key, record);
+    }
+  }
+  return [...latestByMarket.values()]
+    .sort((a, b) => arrivalTimestamp(b.arrivalDate) - arrivalTimestamp(a.arrivalDate))
+    .slice(0, MAX_MARKET_RECORDS);
+};
+
+const mergeOfficialPrices = (...groups: ChatMarketRecord[][]): ChatMarketRecord[] => {
+  const latestByMarket = new Map<string, ChatMarketRecord>();
+  for (const record of groups.flat()) {
+    const key = [
+      record.state,
+      record.district,
+      record.market,
+      record.commodity,
+      record.variety,
+      record.grade,
+    ].map(normalized).join('|');
+    const previous = latestByMarket.get(key);
+    if (!previous || arrivalTimestamp(record.arrivalDate) > arrivalTimestamp(previous.arrivalDate)) {
+      latestByMarket.set(key, record);
+    }
+  }
+  return [...latestByMarket.values()]
+    .sort((a, b) => arrivalTimestamp(b.arrivalDate) - arrivalTimestamp(a.arrivalDate))
+    .slice(0, MAX_MARKET_RECORDS);
+};
+
+const fetchLatestOfficialPrices = async (
+  commodity: string,
+  state: string,
+  districts: string[],
+  apiKey: string
+): Promise<{ records: ChatMarketRecord[]; historyError?: string }> => {
+  const dailyRecords = await fetchOfficialPrices(commodity, state, districts, apiKey);
+  try {
+    const historyRecords = await fetchOfficialHistoryPrices(commodity, state, districts, apiKey);
+    return { records: mergeOfficialPrices(dailyRecords, historyRecords) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Historical price lookup failed';
+    console.error('Could not supplement daily mandi prices with official history:', error);
+    return { records: dailyRecords, historyError: message };
+  }
+};
+
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'POST' });
@@ -431,38 +546,49 @@ export default async function handler(request: Request): Promise<Response> {
       if (!dataGovApiKey) {
         return jsonResponse({ error: 'Data.gov.in API key is not configured on the server' }, 503);
       }
-      let marketRecords = await fetchOfficialPrices(
+      let latestPrices = await fetchLatestOfficialPrices(
         intent.commodity,
         intent.state,
         intent.districts,
         dataGovApiKey
       );
+      let marketRecords = latestPrices.records;
       let reportedCommodity = intent.commodity;
-      let fallbackNotice = '';
+      const fallbackNotices: string[] = [];
+      if (latestPrices.historyError) {
+        fallbackNotices.push(`Historical coverage could not be checked: ${latestPrices.historyError}`);
+      }
       const requestedLocation = intent.districts.length > 0
         ? `${intent.districts.join(' and ')}, ${intent.state}`
         : intent.state;
       if (marketRecords.length === 0 && intent.districts.length > 0) {
-        const stateRecords = await fetchOfficialPrices(intent.commodity, intent.state, [], dataGovApiKey);
-        if (stateRecords.length > 0) {
-          marketRecords = stateRecords;
-          fallbackNotice = `No matching ${intent.commodity} records were found for ${intent.districts.join(' or ')}. These are official records from other districts in ${intent.state}, not prices for the requested district.`;
+        latestPrices = await fetchLatestOfficialPrices(intent.commodity, intent.state, [], dataGovApiKey);
+        if (latestPrices.records.length > 0) {
+          marketRecords = latestPrices.records;
+          fallbackNotices.push(`No matching ${intent.commodity} records were found for ${intent.districts.join(' or ')}. These are official records from other districts in ${intent.state}, not prices for the requested district.`);
         }
       }
       if (marketRecords.length === 0 && normalized(intent.commodity) === 'rice') {
-        const paddyRecords = await fetchOfficialPrices('Paddy(Common)', intent.state, [], dataGovApiKey);
-        if (paddyRecords.length > 0) {
-          marketRecords = paddyRecords;
+        latestPrices = await fetchLatestOfficialPrices('Paddy(Common)', intent.state, [], dataGovApiKey);
+        if (latestPrices.records.length > 0) {
+          marketRecords = latestPrices.records;
           reportedCommodity = 'Paddy(Common)';
-          fallbackNotice = `No official Rice records were available for ${requestedLocation}. The prices below are for Paddy(Common) from ${intent.state}; paddy is unmilled grain, so these are not rice prices or a local rice quote.`;
+          fallbackNotices.push(`No official Rice records were available for ${requestedLocation}. The prices below are for Paddy(Common) from ${intent.state}; paddy is unmilled grain, so these are not rice prices or a local rice quote.`);
         }
       }
+      if (marketRecords.some((record) => record.source === 'history')) {
+        fallbackNotices.push('Rows marked as history are the latest available historical reports, not a live quote; check each government arrival date.');
+      }
+      if (latestPrices.historyError && marketRecords.length > 0) {
+        fallbackNotices.push(`Historical coverage could not be checked: ${latestPrices.historyError}`);
+      }
+      const fallbackNotice = [...new Set(fallbackNotices)].join('\n');
       const location = intent.districts.length > 0
         ? `${intent.districts.join(' and ')}, ${intent.state}`
         : intent.state;
       if (marketRecords.length === 0) {
         return jsonResponse({
-          reply: `No current official ${intent.commodity} price records were found for ${location}, and no verified same-state benchmark was available. Try another district or crop; I won't invent a price.`,
+          reply: `No official ${intent.commodity} price records were found for ${location}, including in the latest available historical reports. Try another district or crop; I won't invent a price.${latestPrices.historyError ? ` Historical lookup error: ${latestPrices.historyError}` : ''}`,
         });
       }
 
@@ -470,7 +596,7 @@ export default async function handler(request: Request): Promise<Response> {
         ? 'not reported'
         : `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value)}`;
       const priceRows = marketRecords.map((record) =>
-        `- ${record.commodity} | ${record.district}, ${record.state} | ${record.market} | ${record.arrivalDate} | min ${formatPrice(record.minPrice)}, modal ${formatPrice(record.modalPrice)}, max ${formatPrice(record.maxPrice)} per quintal`
+        `- ${record.commodity} | ${record.district}, ${record.state} | ${record.market} | ${record.arrivalDate} | min ${formatPrice(record.minPrice)}, modal ${formatPrice(record.modalPrice)}, max ${formatPrice(record.maxPrice)} per quintal${record.source === 'history' ? ' [history report]' : ''}`
       ).join('\n');
       if (intent.intent === 'negotiation_advice') {
         const response = await requestGroq(groqApiKey, {
@@ -480,11 +606,12 @@ export default async function handler(request: Request): Promise<Response> {
               role: 'system',
               content: [
                 'You are MarketSmart, a practical Indian mandi negotiation assistant.',
-                'Answer the latest negotiation question directly, using the official records below as the only source of current market benchmarks. Follow-up questions refer to this same crop and location unless the user changes them.',
+                'Answer the latest negotiation question directly, using official records below as market references. Follow-up questions refer to this same crop and location unless the user changes them.',
                 'Each official price is per quintal. A suggested target must be clearly labeled as advice, not a guaranteed sale price; ground any numeric suggestion in the reported modal or max price. Never invent market prices or repeat the entire data list.',
                 'Mention relevant market, variety/grade, and arrival date when helpful. If records are from other districts, clearly say they are statewide references, not local quotes. Keep the answer concise and use plain text with short sections or bullets.',
+                'Rows marked [history report] are not current daily prices; describe them as the latest available historical reports and respect their arrival dates.',
                 fallbackNotice,
-                `Current official Data.gov.in records:\n${priceRows}`,
+                `Official Data.gov.in records:\n${priceRows}`,
               ].filter(Boolean).join('\n\n'),
             },
             ...messages,

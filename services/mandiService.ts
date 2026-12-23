@@ -1,6 +1,7 @@
 import {
   filterExactRecords,
   fetchAllPages,
+  latestPerMarket,
   parseDailyRecord,
   parseHistoryRecord,
 } from './marketData.ts';
@@ -16,6 +17,7 @@ const MAX_RATE_LIMIT_RETRIES = 3;
 export interface MarketDataResult {
   records: GovernmentPrice[];
   cache: 'live' | 'cached' | 'stale';
+  source: 'daily' | 'history' | 'combined';
   error?: string;
 }
 
@@ -24,7 +26,7 @@ interface CachedResult {
   fetchedAt: number;
 }
 
-type Resource = 'daily' | 'history';
+type Resource = 'daily' | 'history' | 'latest-history';
 
 const cacheKey = (resource: Resource, commodity: string | undefined, filters: MarketFilters): string =>
   `government_prices_v2_${resource}_${JSON.stringify({ commodity, filters })}`;
@@ -71,26 +73,28 @@ const loadAllRecords = async (
   resourceId: string,
   commodity: string | undefined,
   filters: MarketFilters,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  latestOnly = false
 ): Promise<GovernmentPrice[]> => {
-  if (resource === 'history' && (!filters.state || !filters.district)) {
+  const dataResource = resource === 'latest-history' ? 'history' : resource;
+  if (dataResource === 'history' && !latestOnly && (!filters.state || !filters.district)) {
     throw new Error('Choose a state and district to query variety-wise price history.');
   }
 
-  const fieldNames = resource === 'history' ? historyApiFilterNames : apiFilterNames;
+  const fieldNames = dataResource === 'history' ? historyApiFilterNames : apiFilterNames;
   const entries = Object.entries({ commodity, ...filters })
     .filter(([, value]) => typeof value === 'string' && value.trim())
     .map(([key, value]) => [
-      `filters[${key === 'commodity' ? (resource === 'history' ? 'Commodity' : 'commodity') : fieldNames[key as keyof MarketFilters]}]`,
+      `filters[${key === 'commodity' ? (dataResource === 'history' ? 'Commodity' : 'commodity') : fieldNames[key as keyof MarketFilters]}]`,
       value as string,
     ] as const);
 
-  const rawRecords = await fetchAllPages<Record<string, unknown>>(async (offset, limit): Promise<ApiPage<Record<string, unknown>>> => {
+  const loadPage = async (offset: number, limit: number): Promise<ApiPage<Record<string, unknown>>> => {
     const query = new URLSearchParams();
     query.set('limit', String(limit));
     query.set('offset', String(offset));
     query.set('format', 'json');
-    if (resource === 'history') query.set('sort[Arrival_Date]', 'desc');
+    if (dataResource === 'history') query.set('sort[Arrival_Date]', 'desc');
     for (const [key, value] of entries) query.set(key, value);
 
     let response: Response | undefined;
@@ -112,24 +116,34 @@ const loadAllRecords = async (
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
-    if (!response) throw new Error(`Data.gov.in ${resource} request did not return a response`);
+    if (!response) throw new Error(`Data.gov.in ${dataResource} request did not return a response`);
     if (!response.ok) {
       const message = await response.text();
-      throw new Error(`Data.gov.in ${resource} request failed (${response.status}): ${message}`);
+      throw new Error(`Data.gov.in ${dataResource} request failed (${response.status}): ${message}`);
     }
 
     const data = await response.json() as { records?: unknown; total?: unknown; message?: unknown };
     const total = Number(data.total);
     if (typeof data.message === 'string' && /no query was rec/i.test(data.message)) {
-      throw new Error(`Data.gov.in rejected the ${resource} query: ${data.message}`);
+      throw new Error(`Data.gov.in rejected the ${dataResource} query: ${data.message}`);
     }
     if (!Array.isArray(data.records) || !Number.isFinite(total) || total < 0) {
-      throw new Error(`Data.gov.in returned an invalid ${resource} response`);
+      throw new Error(`Data.gov.in returned an invalid ${dataResource} response`);
     }
     return { records: data.records as Record<string, unknown>[], total };
-  }, PAGE_SIZE);
+  };
+  let rawRecords: Record<string, unknown>[];
+  if (latestOnly) {
+    const firstPage = await loadPage(0, PAGE_SIZE);
+    if (firstPage.records.length === 0 && firstPage.total > 0) {
+      throw new Error('Data.gov.in returned an empty history page before its declared total');
+    }
+    rawRecords = firstPage.records;
+  } else {
+    rawRecords = await fetchAllPages(loadPage, PAGE_SIZE);
+  }
 
-  const parser = resource === 'history' ? parseHistoryRecord : parseDailyRecord;
+  const parser = dataResource === 'history' ? parseHistoryRecord : parseDailyRecord;
   return filterExactRecords(
     rawRecords.map((record) => parser(record)).filter((record): record is GovernmentPrice => record !== null),
     commodity,
@@ -147,19 +161,31 @@ const loadWithCache = async (
   const key = cacheKey(resource, commodity, filters);
   const cached = readCache(key);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
-    return { records: cached.records, cache: 'cached' };
+    return { records: cached.records, cache: 'cached', source: resource === 'daily' ? 'daily' : 'history' };
   }
 
   try {
-    const records = await loadAllRecords(resource, resourceId, commodity, filters, signal);
+    const records = await loadAllRecords(
+      resource,
+      resourceId,
+      commodity,
+      filters,
+      signal,
+      resource === 'latest-history'
+    );
     writeCache(key, records);
-    return { records, cache: 'live' };
+    return { records, cache: 'live', source: resource === 'daily' ? 'daily' : 'history' };
   } catch (error) {
     if (signal?.aborted) throw error;
     if (cached) {
       const message = error instanceof Error ? error.message : 'Unknown Data.gov.in error';
       console.error(`Using dated cached government ${resource} records after API failure:`, error);
-      return { records: cached.records, cache: 'stale', error: message };
+      return {
+        records: cached.records,
+        cache: 'stale',
+        source: resource === 'daily' ? 'daily' : 'history',
+        error: message,
+      };
     }
     console.error(`Data.gov.in ${resource} request failed:`, error);
     throw error;
@@ -172,6 +198,55 @@ export const fetchMandiPrices = (
   signal?: AbortSignal
 ): Promise<MarketDataResult> =>
   loadWithCache('daily', DAILY_RESOURCE_ID, commodity, filters, signal);
+
+export const fetchLatestMandiPrices = async (
+  commodity: string | undefined,
+  filters: MarketFilters = {},
+  signal?: AbortSignal
+): Promise<MarketDataResult> => {
+  const [dailyResult, historyResult] = await Promise.allSettled([
+    fetchMandiPrices(commodity, filters, signal),
+    loadWithCache('latest-history', HISTORY_RESOURCE_ID, commodity, filters, signal),
+  ]);
+  if (dailyResult.status === 'rejected' && historyResult.status === 'rejected') {
+    const dailyError = dailyResult.reason instanceof Error ? dailyResult.reason.message : 'Daily price request failed';
+    const historyError = historyResult.reason instanceof Error ? historyResult.reason.message : 'Historical price request failed';
+    throw new Error(`${dailyError}; ${historyError}`);
+  }
+
+  const daily = dailyResult.status === 'fulfilled' ? dailyResult.value : null;
+  const history = historyResult.status === 'fulfilled' ? historyResult.value : null;
+  const dailyRecords = daily?.records ?? [];
+  const historyRecords = history?.records ?? [];
+  const cacheStates = [daily?.cache, history?.cache].filter(
+    (cache): cache is NonNullable<typeof cache> => cache !== undefined
+  );
+  const cache = cacheStates.includes('live')
+    ? 'live'
+    : cacheStates.includes('stale')
+      ? 'stale'
+      : 'cached';
+  const source = dailyRecords.length > 0 && historyRecords.length > 0
+    ? 'combined'
+    : historyRecords.length > 0
+      ? 'history'
+      : 'daily';
+  const errors = [
+    dailyResult.status === 'rejected'
+      ? dailyResult.reason instanceof Error ? `Daily prices: ${dailyResult.reason.message}` : 'Daily prices could not be loaded'
+      : daily?.error,
+    historyResult.status === 'rejected'
+      ? historyResult.reason instanceof Error ? `Historical fallback: ${historyResult.reason.message}` : 'Historical fallback could not be loaded'
+      : history?.error,
+  ].filter((message): message is string => Boolean(message));
+
+  return {
+    records: latestPerMarket([...dailyRecords, ...historyRecords]),
+    cache,
+    source,
+    ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+  };
+};
 
 export const fetchMandiHistory = (
   commodity: string,

@@ -8,7 +8,7 @@ import {
   MarketFilters,
   pricePerKg,
 } from '../services/marketData';
-import { fetchMandiHistory, fetchMandiPrices, MarketDataResult } from '../services/mandiService';
+import { fetchLatestMandiPrices, fetchMandiHistory, MarketDataResult } from '../services/mandiService';
 
 const dateKey = (value: string): number => {
   const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
@@ -23,28 +23,74 @@ const formatPerKg = (pricePerQuintal: number): string => {
 type ChartMode = 'area' | 'bar';
 
 const TrendsDashboard: React.FC = () => {
-  const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
+  const [selectedCommodity, setSelectedCommodity] = useState(PRODUCTS[0].name);
+  const [availableCommodities, setAvailableCommodities] = useState<string[]>([]);
+  const [availableDistricts, setAvailableDistricts] = useState<string[]>([]);
+  const [loadingLocationOptions, setLoadingLocationOptions] = useState(false);
+  const [locationOptionsError, setLocationOptionsError] = useState<string | null>(null);
   const [chartMode, setChartMode] = useState<ChartMode>('area');
   const [draftFilters, setDraftFilters] = useState<MarketFilters>({});
   const [filters, setFilters] = useState<MarketFilters>({});
   const [historyRecords, setHistoryRecords] = useState<GovernmentPrice[]>([]);
   const [currentRecords, setCurrentRecords] = useState<GovernmentPrice[]>([]);
   const [historyStatus, setHistoryStatus] = useState<MarketDataResult['cache'] | null>(null);
+  const [currentStatus, setCurrentStatus] = useState<MarketDataResult['cache'] | null>(null);
+  const [currentSource, setCurrentSource] = useState<MarketDataResult['source'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const product = PRODUCTS.find((item) => item.id === selectedProductId);
   const monthlyData = useMemo(() => calculateMonthlyAverages(historyRecords), [historyRecords]);
   const latestCurrent = useMemo(() =>
     latestPerMarket(currentRecords).sort((a, b) => dateKey(b.arrivalDate) - dateKey(a.arrivalDate)),
   [currentRecords]);
 
+  const commodityOptions = useMemo(
+    () => [...new Set([...PRODUCTS.map((item) => item.name), ...availableCommodities, selectedCommodity])].sort((a, b) => a.localeCompare(b)),
+    [availableCommodities, selectedCommodity]
+  );
+
   useEffect(() => {
-    if (!product || !filters.state || !filters.district) {
+    if (!draftFilters.state) {
+      setAvailableCommodities([]);
+      setAvailableDistricts([]);
+      setLocationOptionsError(null);
+      setLoadingLocationOptions(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setAvailableCommodities([]);
+    setAvailableDistricts([]);
+    setLoadingLocationOptions(true);
+    setLocationOptionsError(null);
+    fetchLatestMandiPrices(undefined, { state: draftFilters.state }, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setAvailableCommodities([...new Set(result.records.map((record) => record.commodity).filter(Boolean))]);
+        setAvailableDistricts([...new Set(result.records.map((record) => record.district).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b)));
+        setLocationOptionsError(result.error || null);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Unknown Data.gov.in error';
+        setLocationOptionsError(`Could not load recent commodity and district options. ${message}`);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingLocationOptions(false);
+      });
+
+    return () => controller.abort();
+  }, [draftFilters.state]);
+
+  useEffect(() => {
+    if (!filters.state || !filters.district) {
       setHistoryRecords([]);
       setCurrentRecords([]);
       setHistoryStatus(null);
+      setCurrentStatus(null);
+      setCurrentSource(null);
       setLoading(false);
       return;
     }
@@ -54,8 +100,8 @@ const TrendsDashboard: React.FC = () => {
     setError(null);
 
     Promise.allSettled([
-      fetchMandiHistory(product.name, filters, controller.signal),
-      fetchMandiPrices(product.name, filters, controller.signal),
+      fetchMandiHistory(selectedCommodity, filters, controller.signal),
+      fetchLatestMandiPrices(selectedCommodity, filters, controller.signal),
     ]).then(([historyResult, currentResult]) => {
       if (controller.signal.aborted) return;
       const failures: string[] = [];
@@ -71,9 +117,13 @@ const TrendsDashboard: React.FC = () => {
 
       if (currentResult.status === 'fulfilled') {
         setCurrentRecords(currentResult.value.records);
+        setCurrentStatus(currentResult.value.cache);
+        setCurrentSource(currentResult.value.source);
         if (currentResult.value.error) failures.push(currentResult.value.error);
       } else {
         setCurrentRecords([]);
+        setCurrentStatus(null);
+        setCurrentSource(null);
         failures.push(currentResult.reason instanceof Error ? currentResult.reason.message : 'Current price request failed');
       }
       setError(failures.length ? `Some government data could not be refreshed: ${failures.join('; ')}` : null);
@@ -82,7 +132,7 @@ const TrendsDashboard: React.FC = () => {
     });
 
     return () => controller.abort();
-  }, [product, filters]);
+  }, [selectedCommodity, filters]);
 
   const updateDraft = (key: keyof MarketFilters, value: string) => {
     setDraftFilters((previous) => {
@@ -126,11 +176,11 @@ const TrendsDashboard: React.FC = () => {
         <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
           Commodity
           <select
-            value={selectedProductId}
-            onChange={(event) => setSelectedProductId(event.target.value)}
+            value={selectedCommodity}
+            onChange={(event) => setSelectedCommodity(event.target.value)}
             className="rounded-xl border border-white/10 bg-slate-900 p-3 font-bold text-white"
           >
-            {PRODUCTS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {commodityOptions.map((commodity) => <option key={commodity} value={commodity}>{commodity}</option>)}
           </select>
         </label>
         <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
@@ -147,12 +197,16 @@ const TrendsDashboard: React.FC = () => {
         <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
           District
           <input
+            list="trend-district-options"
             value={draftFilters.district || ''}
             onChange={(event) => updateDraft('district', event.target.value)}
             placeholder="Enter a district (e.g., Prakasam)"
-            disabled={!draftFilters.state}
+            disabled={!draftFilters.state || loadingLocationOptions}
             className="rounded-xl border border-white/10 bg-slate-900 p-3 font-bold normal-case tracking-normal text-white placeholder:text-slate-600 disabled:opacity-50"
           />
+          <datalist id="trend-district-options">
+            {availableDistricts.map((district) => <option key={district} value={district} />)}
+          </datalist>
         </label>
         <div className="flex flex-col justify-end">
           <button type="submit" disabled={loading || !draftFilters.state || !draftFilters.district?.trim()} className="rounded-xl bg-blue-600 px-5 py-3 font-black text-white transition-colors hover:bg-blue-500 disabled:opacity-50">
@@ -160,6 +214,7 @@ const TrendsDashboard: React.FC = () => {
           </button>
         </div>
         {formError && <p role="alert" className="text-sm font-bold text-amber-300 sm:col-span-2 xl:col-span-3">{formError}</p>}
+        {locationOptionsError && <p role="status" className="text-sm text-amber-300 sm:col-span-2 xl:col-span-3">{locationOptionsError}</p>}
       </form>
 
       {error && <p role="status" className="rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-200">{error}</p>}
@@ -186,15 +241,26 @@ const TrendsDashboard: React.FC = () => {
               <p className="mt-1 text-xs text-slate-500">{mostRecentMonth ? `distinct arrival dates in ${mostRecentMonth.month}` : 'No history returned'}</p>
             </div>
             <div className="glass-card rounded-2xl p-6 sm:rounded-[2rem] sm:p-8">
-              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Current daily records</p>
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Latest available records</p>
               <p className="mt-3 text-3xl font-black text-white">{latestCurrent.length || '—'}</p>
-              <p className="mt-1 text-xs text-slate-500">{newestDate ? `latest arrival: ${newestDate}` : 'No current government record for these filters'}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {newestDate ? `latest arrival: ${newestDate}` : 'No government record for these filters'}
+              </p>
             </div>
           </div>
 
           <div className="text-xs text-slate-400">
-            Exact query: {product?.name}, {filters.state}, {filters.district}
+            Exact query: {selectedCommodity}, {filters.state}, {filters.district}
             {historyStatus && <span className="ml-2">History source: data.gov.in · {historyStatus} response.</span>}
+            {currentStatus && (
+              <span className="ml-2">
+                Latest records: {currentStatus} data.gov.in {currentSource === 'history'
+                  ? 'history reports (not same-day live prices)'
+                  : currentSource === 'combined'
+                    ? 'daily reports plus historical fallback; check arrival dates'
+                    : 'daily reports'}.
+              </span>
+            )}
             {oldestHistoryDate && newestHistoryDate && <span className="ml-2">History arrival dates: {oldestHistoryDate}–{newestHistoryDate}.</span>}
           </div>
 

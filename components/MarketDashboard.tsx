@@ -9,7 +9,7 @@ import {
   MarketFilters,
   pricePerKg,
 } from '../services/marketData';
-import { fetchMandiPrices, MarketDataResult } from '../services/mandiService';
+import { fetchLatestMandiPrices, MarketDataResult } from '../services/mandiService';
 
 type SortKey = 'market' | 'district' | 'variety' | 'grade' | 'modalPrice' | 'arrivalDate';
 type SortConfig = { key: SortKey; direction: 'asc' | 'desc' } | null;
@@ -40,12 +40,14 @@ const matchesSearch = (record: GovernmentPrice, query: string): boolean =>
     .some((value) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
 const MarketDashboard: React.FC = () => {
-  const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
+  const [selectedProductId, setSelectedProductId] = useState(ALL_GOODS_ID);
   const [filterText, setFilterText] = useState('');
   const [filters, setFilters] = useState<MarketFilters>({});
   const [sortConfig, setSortConfig] = useState<SortConfig>(null);
   const [marketPrices, setMarketPrices] = useState<GovernmentPrice[]>([]);
+  const [availableCommodities, setAvailableCommodities] = useState<string[]>([]);
   const [dataStatus, setDataStatus] = useState<MarketDataResult['cache'] | null>(null);
+  const [dataSource, setDataSource] = useState<MarketDataResult['source'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [availableDistricts, setAvailableDistricts] = useState<string[]>([]);
@@ -54,33 +56,33 @@ const MarketDashboard: React.FC = () => {
 
   const allGoodsSelected = selectedProductId === ALL_GOODS_ID;
   const currentProduct = PRODUCTS.find((product) => product.id === selectedProductId);
+  const selectedCommodity = currentProduct?.name || (allGoodsSelected ? undefined : selectedProductId.slice('commodity:'.length));
+  const commodityOptions = useMemo(
+    () => [...new Set([...PRODUCTS.map((product) => product.name), ...availableCommodities])]
+      .sort((a, b) => a.localeCompare(b)),
+    [availableCommodities]
+  );
 
   useEffect(() => {
-    if (allGoodsSelected && !filters.state) {
-      setLoading(false);
-      setError(null);
-      setMarketPrices([]);
-      setDataStatus(null);
-      setAvailableDistricts([]);
-      setLoadingDistricts(false);
-      setDistrictError(null);
-      return;
-    }
-    if (!allGoodsSelected && !currentProduct) return;
+    if (!allGoodsSelected && !selectedCommodity) return;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setMarketPrices([]);
-    if (allGoodsSelected && !filters.district) {
+    if (allGoodsSelected && filters.state && !filters.district) {
       setAvailableDistricts([]);
       setLoadingDistricts(true);
       setDistrictError(null);
     }
 
-    fetchMandiPrices(allGoodsSelected ? undefined : currentProduct?.name, filters, controller.signal)
+    fetchLatestMandiPrices(selectedCommodity, filters, controller.signal)
       .then((result) => {
         setMarketPrices(result.records);
+        setAvailableCommodities((previous) => [
+          ...new Set([...previous, ...result.records.map((record) => record.commodity).filter(Boolean)]),
+        ]);
         setDataStatus(result.cache);
+        setDataSource(result.source);
         setError(result.error || null);
         if (allGoodsSelected && !filters.district) {
           setAvailableDistricts(optionsFor(result.records, 'district'));
@@ -93,6 +95,7 @@ const MarketDashboard: React.FC = () => {
         setError(`Could not load government prices. ${message}`);
         setMarketPrices([]);
         setDataStatus(null);
+        setDataSource(null);
         if (allGoodsSelected && !filters.district) {
           setAvailableDistricts([]);
           setDistrictError(`Could not load district options. ${message}`);
@@ -106,7 +109,7 @@ const MarketDashboard: React.FC = () => {
       });
 
     return () => controller.abort();
-  }, [allGoodsSelected, currentProduct, filters]);
+  }, [allGoodsSelected, selectedCommodity, filters]);
 
   useEffect(() => {
     if (!filters.state || allGoodsSelected) {
@@ -120,7 +123,7 @@ const MarketDashboard: React.FC = () => {
     const controller = new AbortController();
     setLoadingDistricts(true);
     setDistrictError(null);
-    fetchMandiPrices(undefined, { state: filters.state }, controller.signal)
+    fetchLatestMandiPrices(undefined, { state: filters.state }, controller.signal)
       .then((result) => {
         setAvailableDistricts(optionsFor(result.records, 'district'));
         setDistrictError(result.error || null);
@@ -247,8 +250,8 @@ const MarketDashboard: React.FC = () => {
           </h2>
           <p className="text-sm font-medium text-slate-400 sm:text-base">
             {allGoodsSelected
-              ? `All current official commodities${filters.state ? ` for ${filters.state}` : ''}, shown per quintal and per kg.`
-              : `Official ${currentProduct?.name} wholesale prices, shown per quintal and per kg.`}
+              ? `Available official commodity reports${filters.state ? ` for ${filters.state}` : ' across India'}, with arrival dates shown.`
+              : `Official ${selectedCommodity} wholesale prices, with reported arrival dates shown.`}
           </p>
         </div>
 
@@ -264,8 +267,11 @@ const MarketDashboard: React.FC = () => {
             }}
             className="w-full cursor-pointer appearance-none rounded-xl border border-white/10 bg-slate-900 px-5 py-3.5 font-bold text-white shadow-lg outline-none sm:w-60"
           >
-            <option value={ALL_GOODS_ID}>All goods (choose a state)</option>
+            <option value={ALL_GOODS_ID}>All goods (all states)</option>
             {PRODUCTS.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+            {commodityOptions
+              .filter((commodity) => !PRODUCTS.some((product) => product.name === commodity))
+              .map((commodity) => <option key={commodity} value={`commodity:${commodity}`}>{commodity}</option>)}
           </select>
           <input
             type="search"
@@ -329,11 +335,18 @@ const MarketDashboard: React.FC = () => {
 
       <div className="text-xs font-medium text-slate-400">
         {allGoodsSelected
-          ? 'All returned goods are listed; comparisons are disabled across different commodities.'
+          ? 'All returned goods are listed; price summaries are omitted across different commodities. Choose one crop to compare prices.'
           : filters.variety && filters.grade
           ? `Like-for-like comparison uses ${comparisonSummary.marketCount} markets and ${comparisonSummary.validRecordCount} valid records. Arrival dates: ${comparisonSummary.dates.length > 0 ? comparisonSummary.dates.join(', ') : 'No valid dated records'}.`
           : `Summary uses ${summary.marketCount} markets and ${summary.validRecordCount} valid records across reported varieties and grades. Select both for like-for-like comparisons.`}
-        {dataStatus && <span className="ml-2 text-slate-500">Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached successful response' : 'stale cached response'}.</span>}
+        {dataStatus && <span className="ml-2 text-slate-500">
+          Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached response' : 'stale cached response'}
+          {dataSource === 'history'
+            ? ', latest available history reports (not a same-day live quote)'
+            : dataSource === 'combined'
+              ? ', daily reports plus historical fallback; check arrival dates'
+              : ', daily reports'}.
+        </span>}
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-white/5 shadow-2xl sm:rounded-[2.5rem]">

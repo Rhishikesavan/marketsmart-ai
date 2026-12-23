@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { PRODUCTS } from '../constants';
+import { INDIAN_STATES_AND_UTS, PRODUCTS } from '../constants';
 import {
   calculateStockValue,
   GovernmentPrice,
@@ -7,7 +7,7 @@ import {
   MarketFilters,
   pricePerKg,
 } from '../services/marketData';
-import { fetchMandiPrices, MarketDataResult } from '../services/mandiService';
+import { fetchLatestMandiPrices, MarketDataResult } from '../services/mandiService';
 
 type QuantityUnit = 'Quintal' | 'Kg';
 
@@ -32,30 +32,51 @@ const optionsFor = (records: GovernmentPrice[], key: keyof MarketFilters): strin
     .sort((a, b) => a.localeCompare(b));
 
 const PriceCalculator: React.FC = () => {
-  const [selectedProductId, setSelectedProductId] = useState(PRODUCTS[0].id);
+  const [selectedCommodity, setSelectedCommodity] = useState(PRODUCTS[0].name);
+  const [additionalCommodities, setAdditionalCommodities] = useState<string[]>([]);
   const [filters, setFilters] = useState<MarketFilters>({});
   const [records, setRecords] = useState<GovernmentPrice[]>([]);
   const [selectedRecordIndex, setSelectedRecordIndex] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [unit, setUnit] = useState<QuantityUnit>('Quintal');
   const [dataStatus, setDataStatus] = useState<MarketDataResult['cache'] | null>(null);
+  const [dataSource, setDataSource] = useState<MarketDataResult['source'] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const product = PRODUCTS.find((item) => item.id === selectedProductId);
+  const commodityOptions = useMemo(
+    () => [...new Set([...PRODUCTS.map((item) => item.name), ...additionalCommodities])].sort((a, b) => a.localeCompare(b)),
+    [additionalCommodities]
+  );
 
   useEffect(() => {
-    if (!product) return;
+    const controller = new AbortController();
+    fetchLatestMandiPrices(undefined, {}, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setAdditionalCommodities([...new Set(result.records.map((record) => record.commodity).filter(Boolean))]);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          console.error('Could not load additional official commodities:', cause);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setSelectedRecordIndex('');
-    fetchMandiPrices(product.name, filters, controller.signal)
+    fetchLatestMandiPrices(selectedCommodity, filters, controller.signal)
       .then((result) => {
         const latestRecords = latestPerMarket(result.records);
         setRecords(latestRecords);
         setSelectedRecordIndex(latestRecords.length > 0 ? '0' : '');
         setDataStatus(result.cache);
+        setDataSource(result.source);
         setError(result.error || null);
       })
       .catch((cause: unknown) => {
@@ -64,12 +85,13 @@ const PriceCalculator: React.FC = () => {
         setError(`Could not load government prices. ${message}`);
         setRecords([]);
         setDataStatus(null);
+        setDataSource(null);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [product, filters]);
+  }, [selectedCommodity, filters]);
 
   const selectedRecord = selectedRecordIndex === '' ? null : records[Number(selectedRecordIndex)] || null;
   const calculation = useMemo(() => {
@@ -129,14 +151,14 @@ const PriceCalculator: React.FC = () => {
             <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
               Commodity
               <select
-                value={selectedProductId}
+                value={selectedCommodity}
                 onChange={(event) => {
-                  setSelectedProductId(event.target.value);
+                  setSelectedCommodity(event.target.value);
                   setFilters({});
                 }}
                 className="w-full rounded-xl border border-white/10 bg-slate-900 p-4 font-bold text-white"
               >
-                {PRODUCTS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {commodityOptions.map((commodity) => <option key={commodity} value={commodity}>{commodity}</option>)}
               </select>
             </label>
             <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
@@ -154,7 +176,7 @@ const PriceCalculator: React.FC = () => {
                 ))}
               </select>
             </label>
-            <FilterSelect label="State" value={filters.state} options={optionsFor(records, 'state')} onChange={(value) => updateFilter('state', value)} />
+            <FilterSelect label="State" value={filters.state} options={[...INDIAN_STATES_AND_UTS]} onChange={(value) => updateFilter('state', value)} />
             <FilterSelect label="District" value={filters.district} options={optionsFor(records, 'district')} onChange={(value) => updateFilter('district', value)} />
             <label className="flex flex-col gap-2 text-[10px] font-black uppercase tracking-widest text-slate-500">
               Quantity
@@ -211,7 +233,15 @@ const PriceCalculator: React.FC = () => {
               {!calculation && !selectedRecord.invalidRange && <p className="text-sm font-bold text-amber-300">Enter a positive quantity to calculate from this record.</p>}
             </div>
           )}
-          {dataStatus && <p className="text-xs text-slate-500">Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached successful response' : 'stale cached response'}. The displayed arrival date is from the record.</p>}
+          {dataStatus && <p className="text-xs text-slate-500">
+            Source: data.gov.in · {dataStatus === 'live' ? 'API response' : dataStatus === 'cached' ? 'cached response' : 'stale cached response'}
+            {dataSource === 'history'
+              ? ', latest available history reports (not a same-day live quote)'
+              : dataSource === 'combined'
+                ? ', daily reports plus historical fallback; check arrival dates'
+                : ', daily reports'}.
+            The displayed arrival date is from the record.
+          </p>}
         </div>
       </div>
 

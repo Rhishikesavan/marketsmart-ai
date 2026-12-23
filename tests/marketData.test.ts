@@ -12,7 +12,7 @@ import {
   parseHistoryRecord,
   pricePerKg,
 } from '../services/marketData.ts';
-import { fetchMandiPrices } from '../services/mandiService.ts';
+import { fetchLatestMandiPrices, fetchMandiPrices } from '../services/mandiService.ts';
 
 const record = (overrides: Record<string, unknown> = {}) => ({
   state: 'Tamil Nadu',
@@ -206,6 +206,106 @@ test('Tamil Nadu all-goods query omits commodity filtering and retries rate limi
     assert.equal(urls[0].searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(urls[0].searchParams.has('filters[commodity]'), false);
     assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('latest price lookup supplements the sparse daily feed with dated historical reports', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const cache = new Map<string, string>();
+  const urls: URL[] = [];
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => cache.get(key) || null,
+      setItem: (key: string, value: string) => { cache.set(key, value); },
+    },
+  });
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), 'http://localhost');
+    urls.push(url);
+    if (url.pathname.endsWith('9ef84268-d588-465a-a308-a864a43d0070')) {
+      return Response.json(url.searchParams.get('filters[state]') === 'Andhra Pradesh'
+        ? {
+          total: 1,
+          records: [{
+            ...record({ state: 'Andhra Pradesh', district: 'Prakasam', arrival_date: '23/12/2026', modal_price: '2800' }),
+          }],
+        }
+        : { total: 0, records: [] });
+    }
+
+    const state = url.searchParams.get('filters[State]');
+    if (state === 'Andhra Pradesh') {
+      return Response.json({
+        total: 2,
+        records: [
+          {
+            State: 'Andhra Pradesh',
+            District: 'Prakasam',
+            Market: 'Koyambedu',
+            Commodity: 'Rice',
+            Variety: 'B P T',
+            Grade: 'FAQ',
+            Arrival_Date: '22/12/2026',
+            Min_Price: '2500',
+            Modal_Price: '2600',
+            Max_Price: '2700',
+          },
+          {
+            State: 'Andhra Pradesh',
+            District: 'Guntur',
+            Market: 'Guntur APMC',
+            Commodity: 'Rice',
+            Variety: 'B P T',
+            Grade: 'FAQ',
+            Arrival_Date: '22/12/2026',
+            Min_Price: '2400',
+            Modal_Price: '2500',
+            Max_Price: '2600',
+          },
+        ],
+      });
+    }
+    return Response.json({
+      total: 1,
+      records: [{
+        State: 'Tamil Nadu',
+        District: 'Madurai',
+        Market: 'Madurai RM',
+        Commodity: 'Rice',
+        Variety: 'B P T',
+        Grade: 'FAQ',
+        Arrival_Date: '22/12/2026',
+        Min_Price: '2500',
+        Modal_Price: '2600',
+        Max_Price: '2700',
+      }],
+    });
+  };
+
+  try {
+    const andhra = await fetchLatestMandiPrices('Rice', { state: 'Andhra Pradesh' });
+    assert.equal(andhra.source, 'combined');
+    assert.deepEqual(andhra.records.map((item) => [item.district, item.arrivalDate, item.modalPrice]), [
+      ['Prakasam', '23/12/2026', 2800],
+      ['Guntur', '22/12/2026', 2500],
+    ]);
+
+    const tamilNadu = await fetchLatestMandiPrices('Rice', { state: 'Tamil Nadu' });
+    assert.equal(tamilNadu.source, 'history');
+    assert.deepEqual(tamilNadu.records.map((item) => [item.district, item.arrivalDate, item.modalPrice]), [
+      ['Madurai', '22/12/2026', 2600],
+    ]);
+    const historyQueries = urls.filter((url) => url.pathname.endsWith('35985678-0d79-46b4-9ed6-6f13308a1d24'));
+    assert.equal(historyQueries.every((url) => url.searchParams.get('limit') === '500'), true);
+    assert.equal(historyQueries.every((url) => url.searchParams.get('sort[Arrival_Date]') === 'desc'), true);
+    assert.equal(historyQueries[1].searchParams.get('filters[State]'), 'Tamil Nadu');
+    assert.equal(historyQueries[1].searchParams.get('filters[Commodity]'), 'Rice');
   } finally {
     globalThis.fetch = previousFetch;
     if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);

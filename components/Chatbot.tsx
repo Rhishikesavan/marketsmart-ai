@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useRef, useState } from 'react';
 import { INDIAN_STATES_AND_UTS } from '../constants';
-import { fetchMandiPrices } from '../services/mandiService';
+import { fetchLatestMandiPrices } from '../services/mandiService';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -31,14 +31,14 @@ const Chatbot: React.FC = () => {
     setAvailableDistricts([]);
     setLoadingDistricts(true);
     setDistrictError(null);
-    fetchMandiPrices(undefined, { state: selectedState }, controller.signal)
+    fetchLatestMandiPrices(undefined, { state: selectedState }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         const districts = [...new Set(result.records.map((record) => record.district).filter(Boolean))]
           .sort((a, b) => a.localeCompare(b));
         setAvailableDistricts(districts);
         setDistrictError(result.error || (districts.length === 0
-          ? `No districts with current mandi records were found for ${selectedState}.`
+          ? `No current or latest historical mandi reports were found for ${selectedState}.`
           : null));
       })
       .catch((cause) => {
@@ -103,7 +103,7 @@ const Chatbot: React.FC = () => {
       <header className="mb-6 border-b border-white/10 pb-5">
         <h2 className="text-2xl font-black text-white sm:text-3xl">Discuss mandi prices</h2>
         <p className="mt-2 text-sm text-slate-400">
-          Select an optional location or ask naturally about any crop and place. I’ll check current official mandi records for price questions.
+          Select an optional location or ask naturally about any crop and place. I’ll use current official records where available, or clearly dated historical reports when the daily feed has no entry.
         </p>
       </header>
 

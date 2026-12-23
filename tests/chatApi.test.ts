@@ -118,7 +118,7 @@ test('chat API fetches official prices for natural-language mandi questions', as
     assert.match(result.reply, /Official Data.gov.in prices/);
     assert.match(result.reply, /modal ₹2,200, max/);
     assert.match(result.reply, /Negotiation note/);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.equal(calls[0].authorization, 'Bearer test-key');
     assert.equal(calls[1].url.includes('api.data.gov.in'), true);
     const dataUrl = new URL(calls[1].url);
@@ -136,6 +136,82 @@ test('chat API fetches official prices for natural-language mandi questions', as
     assert.equal(dataUrl.searchParams.get('filters[district]'), 'Salem');
     assert.match(result.reply, /Salem RM/);
     assert.doesNotMatch(result.reply, /data-test-key/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API uses the latest dated history when a state has no daily commodity feed', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const dataQueries: URL[] = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('api.groq.com')) {
+      return Response.json({
+        choices: [{
+          message: {
+            tool_calls: [{
+              function: {
+                arguments: JSON.stringify({
+                  intent: 'price_lookup',
+                  commodity: 'Paddy(Common)',
+                  state: 'Tamil Nadu',
+                  districts: ['Madurai'],
+                }),
+              },
+            }],
+          },
+        }],
+      });
+    }
+
+    const query = new URL(url);
+    dataQueries.push(query);
+    if (url.includes('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      return Response.json({
+        total: 1,
+        records: [{
+          State: 'Tamil Nadu',
+          District: 'Madurai',
+          Market: 'Madurai RM',
+          Commodity: 'Paddy(Common)',
+          Variety: 'Common',
+          Grade: 'FAQ',
+          Arrival_Date: '22/12/2026',
+          Min_Price: '2500',
+          Modal_Price: '2700',
+          Max_Price: '2900',
+        }],
+      });
+    }
+    return Response.json({ total: 0, records: [] });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the paddy price in Madurai, Tamil Nadu?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /latest available historical reports, not a live quote/);
+    assert.match(result.reply, /Madurai RM \| 22\/12\/2026/);
+    assert.match(result.reply, /modal ₹2,700, max/);
+    assert.match(result.reply, /\[history report\]/);
+    assert.equal(dataQueries.length, 2);
+    assert.equal(dataQueries[0].pathname.endsWith('9ef84268-d588-465a-a308-a864a43d0070'), true);
+    assert.equal(dataQueries[1].pathname.endsWith('35985678-0d79-46b4-9ed6-6f13308a1d24'), true);
+    assert.equal(dataQueries[1].searchParams.get('filters[Commodity]'), 'Paddy(Common)');
+    assert.equal(dataQueries[1].searchParams.get('filters[State]'), 'Tamil Nadu');
+    assert.equal(dataQueries[1].searchParams.get('filters[District]'), 'Madurai');
+    assert.equal(dataQueries[1].searchParams.get('sort[Arrival_Date]'), 'desc');
   } finally {
     globalThis.fetch = previousFetch;
     if (previousKey === undefined) delete process.env.GROQ_API_KEY;
@@ -187,6 +263,12 @@ test('chat API uses Groq for negotiation advice grounded in official prices', as
     }
 
     const query = new URL(url);
+    if (query.pathname.endsWith('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      assert.equal(query.searchParams.get('filters[Commodity]'), 'Paddy (Fine/Superfine/Grade A)');
+      assert.equal(query.searchParams.get('filters[State]'), 'Andhra Pradesh');
+      assert.equal(query.searchParams.get('filters[District]'), 'Prakasam');
+      return Response.json({ total: 0, records: [] });
+    }
     assert.equal(query.searchParams.has('filters[commodity]'), false);
     assert.equal(query.searchParams.get('filters[state]'), 'Andhra Pradesh');
     assert.equal(query.searchParams.get('filters[district]'), 'Prakasam');
@@ -214,7 +296,7 @@ test('chat API uses Groq for negotiation advice grounded in official prices', as
     assert.equal(response.status, 200);
     const result = await response.json();
     assert.match(result.reply, /₹3,200 is a reasonable asking target/);
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.equal(calls.some((call) => call.url.includes('api.data.gov.in')), true);
   } finally {
     globalThis.fetch = previousFetch;
@@ -276,7 +358,7 @@ test('chat API resolves final-price follow-ups from the previous official quote 
     }));
     assert.equal(response.status, 200);
     assert.match((await response.json()).reply, /₹3,200 as a target/);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.equal(calls.some((call) => call.body?.tools !== undefined), false);
     const dataQuery = new URL(calls.find((call) => call.url.includes('api.data.gov.in'))!.url);
     assert.equal(dataQuery.searchParams.get('filters[state]'), 'Andhra Pradesh');
@@ -352,9 +434,9 @@ test('chat API falls back to same-state prices when the requested district has n
     assert.match(result.reply, /not prices for the requested district/);
     assert.match(result.reply, /Salem, Tamil Nadu/);
     assert.match(result.reply, /modal ₹2,000, max/);
-    assert.equal(dataQueries.length, 2);
+    assert.equal(dataQueries.length, 4);
     assert.equal(dataQueries[0].searchParams.get('filters[district]'), 'Coimbatore');
-    assert.equal(dataQueries[1].searchParams.has('filters[district]'), false);
+    assert.equal(dataQueries[2].searchParams.has('filters[district]'), false);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousKey === undefined) delete process.env.GROQ_API_KEY;
@@ -430,6 +512,9 @@ test('chat API shows a clearly labeled paddy benchmark when Rice is unavailable 
     assert.match(result.reply, /modal ₹2,271, max/);
     assert.deepEqual(dataQueries.map((query) => query.searchParams.get('filters[district]')), [
       'Coimbatore',
+      null,
+      null,
+      null,
       null,
       null,
     ]);
@@ -584,7 +669,11 @@ test('chat API uses the selected state and district when the price question omit
       return Response.json({ choices: [{ message: { content: 'Use the selected mandi as your local benchmark.' } }] });
     }
 
-    dataQuery = new URL(url);
+    const query = new URL(url);
+    if (query.pathname.endsWith('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      return Response.json({ total: 0, records: [] });
+    }
+    dataQuery = query;
     return Response.json({
       total: 2,
       records: [{
@@ -666,7 +755,11 @@ test('chat API lets an explicitly mentioned state override the selected location
       return Response.json({ choices: [{ message: { content: 'Use the requested state for comparison.' } }] });
     }
 
-    dataQuery = new URL(url);
+    const query = new URL(url);
+    if (query.pathname.endsWith('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      return Response.json({ total: 0, records: [] });
+    }
+    dataQuery = query;
     return Response.json({
       total: 1,
       records: [{
