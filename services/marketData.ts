@@ -110,8 +110,14 @@ const canonicalCommodity = (value: string): string => {
     : normalized;
 };
 
-export const historyCommodityName = (commodity: string): string =>
-  canonicalCommodity(commodity) === 'cucumbar(kheera)' ? 'Cucumbar(Kheera)' : commodity;
+export const historyCommodityName = (commodity: string): string => {
+  const normalized = normalizeCommodity(commodity);
+  if (normalized === 'cucumber' || normalized === 'cucumber(kheera)' || normalized === 'cucumbar(kheera)') {
+    return 'Cucumbar(Kheera)';
+  }
+  return commodity.trim().toLocaleLowerCase('en-IN')
+    .replace(/(^|[\s(/-])([a-z])/g, (_match, separator: string, letter: string) => `${separator}${letter.toLocaleUpperCase('en-IN')}`);
+};
 
 export const filterExactRecords = (
   records: GovernmentPrice[],

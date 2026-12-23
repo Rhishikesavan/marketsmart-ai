@@ -1,3 +1,5 @@
+import { historyCommodityName } from '../../services/marketData.ts';
+
 export const config = {
   runtime: 'edge',
 };
@@ -80,8 +82,10 @@ const arrivalTimestamp = (value: string): number => {
   return date.getTime();
 };
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-IN').replace(/\s+/g, ' ');
-const normalizedCommodity = (value: string): string =>
-  normalized(value).replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')');
+const normalizedCommodity = (value: string): string => {
+  const commodity = normalized(value).replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')');
+  return commodity === 'cucumbar(kheera)' ? 'cucumber(kheera)' : commodity;
+};
 const matchesCommodity = (requested: string, actual: string): boolean => {
   const requestedName = normalizedCommodity(requested);
   const actualName = normalizedCommodity(actual);
@@ -387,7 +391,7 @@ const fetchOfficialHistoryPrices = async (
     url.searchParams.set('offset', '0');
     url.searchParams.set('format', 'json');
     url.searchParams.set('sort[Arrival_Date]', 'desc');
-    url.searchParams.set('filters[Commodity]', commodity);
+    url.searchParams.set('filters[Commodity]', historyCommodityName(commodity));
     url.searchParams.set('filters[State]', state);
     if (district) url.searchParams.set('filters[District]', district);
     url.searchParams.set('api-key', apiKey);

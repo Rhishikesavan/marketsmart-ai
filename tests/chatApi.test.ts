@@ -221,6 +221,77 @@ test('chat API uses the latest dated history when a state has no daily commodity
   }
 });
 
+test('chat API canonicalizes model-extracted commodity names for case-sensitive history filters', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const dataQueries: URL[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (url.includes('api.groq.com')) {
+      return Response.json({
+        choices: [{
+          message: {
+            tool_calls: [{
+              function: {
+                arguments: JSON.stringify({
+                  intent: 'price_lookup',
+                  commodity: 'onion',
+                  state: 'Tamil Nadu',
+                  districts: ['Madurai'],
+                }),
+              },
+            }],
+          },
+        }],
+      });
+    }
+
+    const query = new URL(url);
+    dataQueries.push(query);
+    if (url.includes('35985678-0d79-46b4-9ed6-6f13308a1d24')) {
+      assert.equal(query.searchParams.get('filters[Commodity]'), 'Onion');
+      return Response.json({
+        total: 1,
+        records: [{
+          State: 'Tamil Nadu',
+          District: 'Madurai',
+          Market: 'Anna nagar(Uzhavar Sandhai )',
+          Commodity: 'Onion',
+          Variety: 'Bellary',
+          Grade: 'Local',
+          Arrival_Date: '22/12/2026',
+          Min_Price: '5200',
+          Modal_Price: '5200',
+          Max_Price: '5200',
+        }],
+      });
+    }
+    return Response.json({ total: 0, records: [] });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What is the onion price in Madurai, Tamil Nadu?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /Anna nagar\(Uzhavar Sandhai \)/);
+    assert.match(result.reply, /modal ₹5,200/);
+    assert.match(result.reply, /22\/12\/2026/);
+    assert.equal(dataQueries.length, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
 test('chat API uses Groq for negotiation advice grounded in official prices', async () => {
   const previousKey = process.env.GROQ_API_KEY;
   const previousDataKey = process.env.DATAGOV_API_KEY;
