@@ -52,7 +52,9 @@ const PriceCalculator: React.FC = () => {
     setSelectedRecordIndex('');
     fetchMandiPrices(product.name, filters, controller.signal)
       .then((result) => {
-        setRecords(latestPerMarket(result.records));
+        const latestRecords = latestPerMarket(result.records);
+        setRecords(latestRecords);
+        setSelectedRecordIndex(latestRecords.length > 0 ? '0' : '');
         setDataStatus(result.cache);
         setError(result.error || null);
       })
