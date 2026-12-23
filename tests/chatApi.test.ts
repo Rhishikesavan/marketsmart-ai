@@ -292,7 +292,7 @@ test('chat API canonicalizes model-extracted commodity names for case-sensitive 
   }
 });
 
-test('chat API retries a malformed Groq tool call with structured JSON extraction', async () => {
+test('chat API uses safe message parsing when a Groq tool call fails', async () => {
   const previousKey = process.env.GROQ_API_KEY;
   const previousDataKey = process.env.DATAGOV_API_KEY;
   const previousFetch = globalThis.fetch;
@@ -310,24 +310,8 @@ test('chat API retries a malformed Groq tool call with structured JSON extractio
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     if (url.includes('api.groq.com')) {
       groqCalls += 1;
-      if (body?.tools) {
-        return Response.json({
-          error: { message: toolFailures[toolFailureIndex++] },
-        }, { status: 400 });
-      }
-      assert.equal(body?.response_format, undefined);
-      return Response.json({
-        choices: [{
-          message: {
-            content: JSON.stringify({
-              intent: 'price_lookup',
-              commodity: 'onion',
-              state: '',
-              districts: [],
-            }),
-          },
-        }],
-      });
+      assert.ok(body?.tools);
+      return Response.json({ error: { message: toolFailures[toolFailureIndex++] } }, { status: 400 });
     }
 
     const query = new URL(url);
@@ -363,7 +347,7 @@ test('chat API retries a malformed Groq tool call with structured JSON extractio
       assert.match(result.reply, /Anand APMC/);
       assert.match(result.reply, /modal ₹2,700/);
     }
-    assert.equal(groqCalls, 4);
+    assert.equal(groqCalls, 2);
     assert.equal(dataQueries.length, 4);
     for (const index of [1, 3]) {
       assert.equal(dataQueries[index].searchParams.get('filters[Commodity]'), 'Onion');

@@ -208,17 +208,51 @@ const parseChatIntent = (value: unknown): ChatIntent | null => {
   }
 };
 
-const parseChatIntentText = (value: unknown): ChatIntent | null => {
-  if (typeof value !== 'string') return null;
-  const direct = parseChatIntent(value);
-  if (direct) return direct;
-  const start = value.indexOf('{');
-  const end = value.lastIndexOf('}');
-  return start >= 0 && end > start ? parseChatIntent(value.slice(start, end + 1)) : null;
-};
-
 const isNegotiationFollowUp = (message: string): boolean =>
   /\b(sweet[\s-]*spot|(?:final|fair|best|ideal|target) price|what price should i (?:finali[sz]e|ask|quote|accept)|for what price should i|what should i (?:finali[sz]e|ask|quote|accept))\b/i.test(message);
+
+const INDIAN_CHAT_STATES = [
+  'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh',
+  'Chhattisgarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana',
+  'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep',
+  'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry',
+  'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand',
+  'West Bengal',
+];
+
+const inferIntentFromMessage = (messages: ChatMessage[], location: ChatLocation | null): ChatIntent => {
+  const message = messages[messages.length - 1].content;
+  const priceQuestion = /\b(price|prices|rate|rates|bhav|mandi)\b/i.test(message);
+  const negotiationQuestion = /\b(negotiate|negotiation|sweet[\s-]*spot|fair price|target price)\b/i.test(message);
+  const intent: ChatIntent['intent'] = priceQuestion
+    ? negotiationQuestion ? 'negotiation_advice' : 'price_lookup'
+    : 'general';
+  const commodityMatch = [
+    /\b(?:price|rate|bhav)\s+(?:of|for)\s+([a-z][a-z0-9() /-]*?)(?=\s+(?:in|at|from|near)\b|[?!.]|$)/i,
+    /^(?:what(?:'s| is| are)?\s+)?(?:the\s+)?([a-z][a-z0-9() /-]*?)\s+(?:mandi\s+)?(?:prices?|rates?|bhav)\b/i,
+  ].map((pattern) => pattern.exec(message)?.[1]).find(Boolean);
+  const commodity = commodityMatch
+    ? historyCommodityName(commodityMatch.trim().replace(/^(?:the|a|an)\s+/i, ''))
+    : '';
+  const explicitState = INDIAN_CHAT_STATES.find((state) =>
+    message.toLocaleLowerCase('en-IN').includes(state.toLocaleLowerCase('en-IN'))
+  );
+  const state = explicitState || location?.state || '';
+  const stateStart = explicitState
+    ? message.toLocaleLowerCase('en-IN').lastIndexOf(explicitState.toLocaleLowerCase('en-IN'))
+    : message.length;
+  const locationText = message.slice(0, stateStart);
+  const districtMatch = /\b(?:in|at|near|from)\s+([^?!.,]+(?:\s+(?:and|&)\s+[^?!.,]+)*)\s*[,;]?\s*$/i.exec(locationText);
+  const districts = districtMatch?.[1]
+    .split(/\s+(?:and|&)\s+/i)
+    .map((district) => district.trim().replace(/^(?:the\s+)?/i, '').replace(/\s+(?:district|mandi)$/i, ''))
+    .filter(Boolean) ?? [];
+  if (districts.length === 0 && location?.district &&
+    (!explicitState || normalized(explicitState) === normalized(location.state))) {
+    districts.push(location.district);
+  }
+  return { intent, commodity, state, districts };
+};
 
 const previousOfficialPriceContext = (messages: ChatMessage[]): Pick<ChatIntent, 'commodity' | 'state' | 'districts'> | null => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -260,40 +294,6 @@ const intentSystemPrompt = (location: ChatLocation | null): string => [
     ? `The selected default location is ${location.district ? `${location.district}, ` : ''}${location.state}. Use it when the price question omits a location, but prefer any different location explicitly stated in the user's question.`
     : '',
 ].filter(Boolean).join(' ');
-
-const extractIntentAsJson = async (
-  messages: ChatMessage[],
-  apiKey: string,
-  location: ChatLocation | null
-): Promise<ChatIntent> => {
-  const response = await requestGroq(apiKey, {
-    model: 'openai/gpt-oss-20b',
-    messages: [
-      {
-        role: 'system',
-        content: `${intentSystemPrompt(location)} Return one valid JSON object with exactly these fields: intent ("price_lookup", "negotiation_advice", or "general"), commodity (string), state (string), districts (array of strings). Use empty strings and an empty array for missing details. Do not include markdown or extra text.`,
-      },
-      ...messages,
-    ],
-    temperature: 0,
-    max_tokens: 300,
-  });
-  const result = await response.json() as {
-    choices?: Array<{ message?: { content?: unknown } }>;
-    error?: { message?: unknown };
-  };
-  if (!response.ok) {
-    const message = typeof result.error?.message === 'string'
-      ? result.error.message
-      : 'The Groq chat service rejected the structured query';
-    console.error(`Groq JSON query extraction failed (${response.status}): ${message}`);
-    throw new Error(message);
-  }
-
-  const intent = parseChatIntentText(result.choices?.[0]?.message?.content);
-  if (!intent) throw new Error('The chat service could not understand the price query. Please try rephrasing it.');
-  return intent;
-};
 
 const extractIntent = async (
   messages: ChatMessage[],
@@ -341,8 +341,8 @@ const extractIntent = async (
       ? result.error.message
       : 'The Groq chat service rejected the request';
     if (/tool choice is required|failed to parse tool call arguments|did not call a tool/i.test(message)) {
-      console.warn('Groq tool-based query extraction failed; retrying with structured JSON:', message);
-      return extractIntentAsJson(messages, apiKey, location);
+      console.warn('Groq tool-based query extraction failed; using safe message parsing:', message);
+      return inferIntentFromMessage(messages, location);
     }
     console.error(`Groq query extraction failed (${response.status}): ${message}`);
     throw new Error(message);
@@ -350,8 +350,8 @@ const extractIntent = async (
 
   const intent = parseChatIntent(result.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments);
   if (!intent) {
-    console.warn('Groq returned no valid query tool call; retrying with structured JSON.');
-    return extractIntentAsJson(messages, apiKey, location);
+    console.warn('Groq returned no valid query tool call; using safe message parsing.');
+    return inferIntentFromMessage(messages, location);
   }
   return intent;
 };
