@@ -8,7 +8,7 @@ interface ChatMessage {
 }
 
 interface ChatIntent {
-  intent: 'price_lookup' | 'general';
+  intent: 'price_lookup' | 'negotiation_advice' | 'general';
   commodity: string;
   state: string;
   districts: string[];
@@ -74,9 +74,11 @@ const arrivalTimestamp = (value: string): number => {
   return date.getTime();
 };
 const normalized = (value: string): string => value.trim().toLocaleLowerCase('en-IN').replace(/\s+/g, ' ');
+const normalizedCommodity = (value: string): string =>
+  normalized(value).replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')');
 const matchesCommodity = (requested: string, actual: string): boolean => {
-  const requestedName = normalized(requested);
-  const actualName = normalized(actual);
+  const requestedName = normalizedCommodity(requested);
+  const actualName = normalizedCommodity(actual);
   return actualName === requestedName ||
     actualName.startsWith(`${requestedName}(`) ||
     actualName.startsWith(`${requestedName}-`) ||
@@ -168,7 +170,7 @@ const parseChatIntent = (value: unknown): ChatIntent | null => {
       typeof parsed !== 'object' ||
       parsed === null ||
       !('intent' in parsed) ||
-      (parsed.intent !== 'price_lookup' && parsed.intent !== 'general') ||
+      (parsed.intent !== 'price_lookup' && parsed.intent !== 'negotiation_advice' && parsed.intent !== 'general') ||
       !('commodity' in parsed) ||
       typeof parsed.commodity !== 'string' ||
       !('state' in parsed) ||
@@ -190,6 +192,25 @@ const parseChatIntent = (value: unknown): ChatIntent | null => {
   } catch {
     return null;
   }
+};
+
+const isNegotiationFollowUp = (message: string): boolean =>
+  /\b(sweet[\s-]*spot|(?:final|fair|best|ideal|target) price|what price should i (?:finali[sz]e|ask|quote|accept)|for what price should i|what should i (?:finali[sz]e|ask|quote|accept))\b/i.test(message);
+
+const previousOfficialPriceContext = (messages: ChatMessage[]): Pick<ChatIntent, 'commodity' | 'state' | 'districts'> | null => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== 'assistant' || !message.content.includes('Official Data.gov.in prices')) continue;
+    const row = /^\s*-\s*([^|\r\n]+)\s*\|\s*([^,\r\n|]+),\s*([^|\r\n]+?)\s*\|[^|\r\n]*\|\s*\d{1,2}\/\d{1,2}\/\d{4}\s*\|/m.exec(message.content);
+    if (!row) return null;
+    const [, commodity, district, state] = row;
+    return {
+      commodity: commodity.trim(),
+      state: state.trim(),
+      districts: [district.trim()],
+    };
+  }
+  return null;
 };
 
 const requestGroq = async (apiKey: string, payload: Record<string, unknown>): Promise<Response> =>
@@ -214,12 +235,14 @@ const extractIntent = async (
       {
         role: 'system',
         content: [
-          'Classify the latest user message and extract its mandi price query.',
-          'Use intent "price_lookup" when they ask for a current or recent agricultural commodity/mandi price; otherwise use "general".',
-          'For price lookups, extract one commodity using its official Indian mandi name, plus any Indian state and all explicitly mentioned districts.',
+          'Classify the latest user message and extract its mandi context.',
+          'Use intent "price_lookup" only when they ask for a current or recent official agricultural commodity/mandi price.',
+          'Use intent "negotiation_advice" when they ask for a target, sweet spot, fair/final selling price, or how to negotiate an offer, including follow-ups to an earlier price discussion.',
+          'Use intent "general" for other questions.',
+          'For price lookups and negotiation advice, extract one commodity using its official Indian mandi name, plus the relevant Indian state and districts from the full conversation.',
           'Return districts as separate names, never combine them. Use an empty array when none are specified.',
           'Use official state spellings such as "Tamil Nadu". Use empty strings for missing fields. Do not invent a location or commodity.',
-          'If the latest message answers a clarification for an ongoing price lookup, continue that lookup using the earlier user messages for context.',
+          'For short follow-ups such as "what is the sweet spot?" or "what price should I finalize?", resolve the crop and location from the earlier user messages, not from assumptions.',
           location
             ? `The selected default location is ${location.district ? `${location.district}, ` : ''}${location.state}. Use it when the price question omits a location, but prefer any different location explicitly stated in the user's question.`
             : '',
@@ -236,7 +259,7 @@ const extractIntent = async (
           type: 'object',
           additionalProperties: false,
           properties: {
-            intent: { type: 'string', enum: ['price_lookup', 'general'] },
+            intent: { type: 'string', enum: ['price_lookup', 'negotiation_advice', 'general'] },
             commodity: { type: 'string' },
             state: { type: 'string' },
             districts: { type: 'array', items: { type: 'string' } },
@@ -245,7 +268,7 @@ const extractIntent = async (
         },
       },
     }],
-    tool_choice: 'required',
+    tool_choice: { type: 'function', function: { name: 'extract_mandi_query' } },
     temperature: 0,
     max_tokens: 160,
   });
@@ -280,7 +303,6 @@ const fetchOfficialPrices = async (
     url.searchParams.set('limit', String(DATA_PAGE_SIZE));
     url.searchParams.set('offset', String(rawRecords.length));
     url.searchParams.set('format', 'json');
-    url.searchParams.set('filters[commodity]', commodity);
     url.searchParams.set('filters[state]', state);
     if (districts.length === 1) url.searchParams.set('filters[district]', districts[0]);
     url.searchParams.set('api-key', apiKey);
@@ -382,8 +404,11 @@ export default async function handler(request: Request): Promise<Response> {
       return jsonResponse({ error: 'Groq API key is not configured on the server' }, 503);
     }
 
-    const intent = await extractIntent(messages, groqApiKey, selectedLocation);
-    if (intent.intent === 'price_lookup') {
+    const priorPriceContext = previousOfficialPriceContext(messages.slice(0, -1));
+    const intent: ChatIntent = isNegotiationFollowUp(messages[messages.length - 1].content) && priorPriceContext
+      ? { intent: 'negotiation_advice', ...priorPriceContext }
+      : await extractIntent(messages, groqApiKey, selectedLocation);
+    if (intent.intent === 'price_lookup' || intent.intent === 'negotiation_advice') {
       const extractedState = intent.state;
       if (!intent.state && selectedLocation) intent.state = selectedLocation.state;
       if (
@@ -394,7 +419,7 @@ export default async function handler(request: Request): Promise<Response> {
         intent.districts = [selectedLocation.district];
       }
     }
-    if (intent.intent === 'price_lookup') {
+    if (intent.intent === 'price_lookup' || intent.intent === 'negotiation_advice') {
       if (!intent.commodity) {
         return jsonResponse({ reply: 'Which crop or commodity would you like the current mandi price for?' });
       }
@@ -447,6 +472,45 @@ export default async function handler(request: Request): Promise<Response> {
       const priceRows = marketRecords.map((record) =>
         `- ${record.commodity} | ${record.district}, ${record.state} | ${record.market} | ${record.arrivalDate} | min ${formatPrice(record.minPrice)}, modal ${formatPrice(record.modalPrice)}, max ${formatPrice(record.maxPrice)} per quintal`
       ).join('\n');
+      if (intent.intent === 'negotiation_advice') {
+        const response = await requestGroq(groqApiKey, {
+          model: 'openai/gpt-oss-20b',
+          messages: [
+            {
+              role: 'system',
+              content: [
+                'You are MarketSmart, a practical Indian mandi negotiation assistant.',
+                'Answer the latest negotiation question directly, using the official records below as the only source of current market benchmarks. Follow-up questions refer to this same crop and location unless the user changes them.',
+                'Each official price is per quintal. A suggested target must be clearly labeled as advice, not a guaranteed sale price; ground any numeric suggestion in the reported modal or max price. Never invent market prices or repeat the entire data list.',
+                'Mention relevant market, variety/grade, and arrival date when helpful. If records are from other districts, clearly say they are statewide references, not local quotes. Keep the answer concise and use plain text with short sections or bullets.',
+                fallbackNotice,
+                `Current official Data.gov.in records:\n${priceRows}`,
+              ].filter(Boolean).join('\n\n'),
+            },
+            ...messages,
+          ],
+          temperature: 0.2,
+          max_tokens: 500,
+        });
+        const result = await response.json() as {
+          choices?: Array<{ message?: { content?: unknown } }>;
+          error?: { message?: unknown };
+        };
+        if (!response.ok) {
+          const message = typeof result.error?.message === 'string'
+            ? result.error.message
+            : 'The Groq chat service rejected the request';
+          console.error(`Groq negotiation advice failed (${response.status}): ${message}`);
+          return jsonResponse({ error: message }, 502);
+        }
+        const reply = result.choices?.[0]?.message?.content;
+        if (typeof reply !== 'string' || !reply.trim()) {
+          console.error('Groq returned an invalid negotiation response');
+          return jsonResponse({ error: 'The chat service returned an empty negotiation response' }, 502);
+        }
+        return jsonResponse({ reply: toPlainText(reply) });
+      }
+
       const negotiationNote = reportedCommodity === 'Paddy(Common)'
         ? 'Negotiation note: These are paddy prices, not milled-rice prices. Use them only as a separate same-state reference; check rice grade, milling yield, and transport before negotiating a rice sale.'
         : 'Negotiation note: Compare offers with the modal price for the same commodity and grade. Account for quality, quantity, fees, transport, and arrival date; mandi prices are references, not guaranteed offers.';

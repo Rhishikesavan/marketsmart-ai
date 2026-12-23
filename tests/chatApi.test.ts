@@ -127,16 +127,161 @@ test('chat API fetches official prices for natural-language mandi questions', as
       'limit',
       'offset',
       'format',
-      'filters[commodity]',
       'filters[state]',
       'filters[district]',
       'api-key',
     ]);
-    assert.equal(dataUrl.searchParams.get('filters[commodity]'), 'Onion');
+    assert.equal(dataUrl.searchParams.has('filters[commodity]'), false);
     assert.equal(dataUrl.searchParams.get('filters[state]'), 'Tamil Nadu');
     assert.equal(dataUrl.searchParams.get('filters[district]'), 'Salem');
     assert.match(result.reply, /Salem RM/);
     assert.doesNotMatch(result.reply, /data-test-key/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API uses Groq for negotiation advice grounded in official prices', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, body });
+    if (url.includes('api.groq.com')) {
+      if (body?.tools) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify({
+                    intent: 'negotiation_advice',
+                    commodity: 'Paddy (Fine/Superfine/Grade A)',
+                    state: 'Andhra Pradesh',
+                    districts: ['Prakasam'],
+                  }),
+                },
+              }],
+            },
+          }],
+        });
+      }
+      const requestMessages = body?.messages as Array<{ role: string; content: string }>;
+      assert.match(requestMessages[0].content, /modal ₹3,200/);
+      return Response.json({
+        choices: [{
+          message: {
+            content: 'For one quintal, ₹3,200 is a reasonable asking target based on the latest Darsi modal. It is not a guaranteed sale price.',
+          },
+        }],
+      });
+    }
+
+    const query = new URL(url);
+    assert.equal(query.searchParams.has('filters[commodity]'), false);
+    assert.equal(query.searchParams.get('filters[state]'), 'Andhra Pradesh');
+    assert.equal(query.searchParams.get('filters[district]'), 'Prakasam');
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Andhra Pradesh',
+        district: 'Prakasam',
+        market: 'Darsi APMC',
+        commodity: 'Paddy(Fine/Superfine/Grade A)',
+        variety: 'Fine',
+        grade: 'FAQ',
+        arrival_date: '23/12/2026',
+        min_price: '3000',
+        modal_price: '3200',
+        max_price: '3200',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [{ role: 'user', content: 'What price should I finalize for one quintal of paddy?' }],
+    }));
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.match(result.reply, /₹3,200 is a reasonable asking target/);
+    assert.equal(calls.length, 3);
+    assert.equal(calls.some((call) => call.url.includes('api.data.gov.in')), true);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previousKey;
+    if (previousDataKey === undefined) delete process.env.DATAGOV_API_KEY;
+    else process.env.DATAGOV_API_KEY = previousDataKey;
+  }
+});
+
+test('chat API resolves final-price follow-ups from the previous official quote without a tool-choice error', async () => {
+  const previousKey = process.env.GROQ_API_KEY;
+  const previousDataKey = process.env.DATAGOV_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GROQ_API_KEY = 'test-key';
+  process.env.DATAGOV_API_KEY = 'data-test-key';
+  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, body });
+    if (url.includes('api.groq.com')) {
+      assert.equal(body?.tools, undefined);
+      return Response.json({
+        choices: [{
+          message: {
+            content: 'For one quintal, use ₹3,200 as a target only if your quality matches the Darsi reference. Actual offers can differ.',
+          },
+        }],
+      });
+    }
+    return Response.json({
+      total: 1,
+      records: [{
+        state: 'Andhra Pradesh',
+        district: 'Prakasam',
+        market: 'Darsi APMC',
+        commodity: 'Paddy(Fine/Superfine/Grade A)',
+        variety: 'Fine',
+        grade: 'FAQ',
+        arrival_date: '23/12/2026',
+        min_price: '3000',
+        modal_price: '3200',
+        max_price: '3200',
+      }],
+    });
+  };
+
+  try {
+    const response = await handler(request({
+      messages: [
+        { role: 'user', content: 'What is the current paddy price in Prakasam, Andhra Pradesh?' },
+        {
+          role: 'assistant',
+          content: 'Official Data.gov.in prices (₹ per quintal):\n- Paddy(Fine/Superfine/Grade A) | Prakasam, Andhra Pradesh | Darsi APMC | 23/12/2026 | min ₹3,000, modal ₹3,200, max ₹3,200 per quintal\n\nNegotiation note.',
+        },
+        { role: 'user', content: 'For what price should I finalize my 1 quintal paddy?' },
+      ],
+    }));
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).reply, /₹3,200 as a target/);
+    assert.equal(calls.length, 2);
+    assert.equal(calls.some((call) => call.body?.tools !== undefined), false);
+    const dataQuery = new URL(calls.find((call) => call.url.includes('api.data.gov.in'))!.url);
+    assert.equal(dataQuery.searchParams.get('filters[state]'), 'Andhra Pradesh');
+    assert.equal(dataQuery.searchParams.get('filters[district]'), 'Prakasam');
+    assert.equal(dataQuery.searchParams.has('filters[commodity]'), false);
   } finally {
     globalThis.fetch = previousFetch;
     if (previousKey === undefined) delete process.env.GROQ_API_KEY;
@@ -253,8 +398,7 @@ test('chat API shows a clearly labeled paddy benchmark when Rice is unavailable 
 
     const query = new URL(url);
     dataQueries.push(query);
-    const queriedCommodity = query.searchParams.get('filters[commodity]');
-    if (queriedCommodity === 'Paddy(Common)') {
+    if (!query.searchParams.has('filters[district]')) {
       return Response.json({
         total: 1,
         records: [{
@@ -284,10 +428,10 @@ test('chat API shows a clearly labeled paddy benchmark when Rice is unavailable 
     assert.match(result.reply, /Paddy\(Common\)/);
     assert.match(result.reply, /Villupuram, Tamil Nadu/);
     assert.match(result.reply, /modal ₹2,271, max/);
-    assert.deepEqual(dataQueries.map((query) => query.searchParams.get('filters[commodity]')), [
-      'Rice',
-      'Rice',
-      'Paddy(Common)',
+    assert.deepEqual(dataQueries.map((query) => query.searchParams.get('filters[district]')), [
+      'Coimbatore',
+      null,
+      null,
     ]);
   } finally {
     globalThis.fetch = previousFetch;
