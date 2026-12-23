@@ -1,5 +1,3 @@
-import { historyCommodityName } from '../../services/marketData.ts';
-
 export const config = {
   runtime: 'edge',
 };
@@ -85,6 +83,12 @@ const normalized = (value: string): string => value.trim().toLocaleLowerCase('en
 const normalizedCommodity = (value: string): string => {
   const commodity = normalized(value).replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')');
   return commodity === 'cucumbar(kheera)' ? 'cucumber(kheera)' : commodity;
+};
+const historyCommodityName = (value: string): string => {
+  const commodity = normalizedCommodity(value);
+  if (commodity === 'cucumber' || commodity === 'cucumber(kheera)') return 'Cucumbar(Kheera)';
+  return value.trim().toLocaleLowerCase('en-IN')
+    .replace(/(^|[\s(/-])([a-z])/g, (_match, separator: string, letter: string) => `${separator}${letter.toLocaleUpperCase('en-IN')}`);
 };
 const matchesCommodity = (requested: string, actual: string): boolean => {
   const requestedName = normalizedCommodity(requested);
